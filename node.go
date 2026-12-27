@@ -147,8 +147,24 @@ type produceResult struct {
 }
 
 type nodeError struct {
-	Kind    string `json:"kind"`
-	Message string `json:"message"`
+	Kind        string                 `json:"kind"`
+	Message     string                 `json:"message"`
+	Diagnostics *sourceHTTPDiagnostics `json:"diagnostics,omitempty"`
+}
+
+// Only allowlisted facts from the response that caused the failure belong here.
+// Never retain requests, headers, response bodies, or unfiltered network errors.
+type sourceHTTPDiagnostics struct {
+	HTTPStatus        int             `json:"httpStatus"`
+	Track             string          `json:"track,omitempty"`
+	Range             sourceByteRange `json:"range"`
+	URLSHA256         string          `json:"urlSha256"`
+	ResponseURLSHA256 string          `json:"responseUrlSha256,omitempty"`
+}
+
+type sourceByteRange struct {
+	Start uint64 `json:"start"`
+	End   uint64 `json:"end"`
 }
 
 func (*indexedMediaNode) Type() string { return componentType }
@@ -364,7 +380,7 @@ func tellNodeSuccess(ctx types.RuleContext, input types.RuleMsg, value any) {
 
 func tellNodeFailure(ctx types.RuleContext, input types.RuleMsg, err error) {
 	p := asProblem(err)
-	payload, _ := json.Marshal(nodeError{Kind: p.kind, Message: p.message})
+	payload, _ := json.Marshal(nodeError{Kind: p.kind, Message: p.message, Diagnostics: p.diagnostics})
 	output := input.Copy()
 	output.DataType = types.JSON
 	output.SetBytes(payload)
@@ -372,14 +388,31 @@ func tellNodeFailure(ctx types.RuleContext, input types.RuleMsg, err error) {
 }
 
 type sourceProblem struct {
-	kind    string
-	message string
+	kind        string
+	message     string
+	diagnostics *sourceHTTPDiagnostics
 }
 
 func (e *sourceProblem) Error() string { return e.message }
 
 func problem(kind, message string) *sourceProblem {
 	return &sourceProblem{kind: kind, message: message}
+}
+
+func httpProblem(kind, message string, diagnostics *sourceHTTPDiagnostics) *sourceProblem {
+	return &sourceProblem{kind: kind, message: message, diagnostics: diagnostics}
+}
+
+func withSourceTrack(err error, track string) error {
+	var p *sourceProblem
+	if !errors.As(err, &p) || p.diagnostics == nil {
+		return err
+	}
+	// Inspection errors may be shared by singleflight callers. Enrich a copy.
+	copyProblem, copyDiagnostics := *p, *p.diagnostics
+	copyDiagnostics.Track = track
+	copyProblem.diagnostics = &copyDiagnostics
+	return &copyProblem
 }
 
 func asProblem(err error) *sourceProblem {

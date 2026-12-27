@@ -211,7 +211,7 @@ func (m *sourceManager) fetchIndexRange(ctx context.Context, format mediaReprese
 			request.Header.Set(name, value)
 		}
 		return request, nil
-	}, int64(length), func(response *http.Response) (int64, bool) {
+	}, int64(length), sourceByteRange{Start: start, End: end}, func(response *http.Response) (int64, bool) {
 		if validRangeResponse(response, start, end) {
 			return int64(length), true
 		}

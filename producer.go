@@ -90,7 +90,7 @@ func (m *sourceManager) produceOnce(ctx context.Context, bundle *sourceBundle, r
 		writeErr := m.writeInput(ctx, file, track.representation, index, refs, request.MaxBytes)
 		closeErr := file.Close()
 		if writeErr != nil {
-			return produceResult{}, writeErr
+			return produceResult{}, withSourceTrack(writeErr, track.role)
 		}
 		if closeErr != nil {
 			return produceResult{}, problem("storage", "temporary "+track.role+" could not be closed")
@@ -212,6 +212,8 @@ func (m *sourceManager) copySourceRange(ctx context.Context, output *os.File, fo
 		return 0, problem("storage", "temporary input seek failed")
 	}
 	end := start + length - 1
+	requestedRange := sourceByteRange{Start: start, End: end}
+	var diagnostics *sourceHTTPDiagnostics
 	for attempt := 0; attempt < 3; attempt++ {
 		if _, err := output.Seek(position, io.SeekStart); err != nil {
 			return 0, problem("storage", "temporary input seek failed")
@@ -244,10 +246,10 @@ func (m *sourceManager) copySourceRange(ctx context.Context, output *os.File, fo
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
-				return 0, problem("source_stale", "source lease was rejected")
+				return 0, httpProblem("source_stale", "source lease was rejected", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 			if response.StatusCode != http.StatusTooManyRequests && response.StatusCode < 500 {
-				return 0, problem("source_unavailable", "source range was rejected")
+				return 0, httpProblem("source_unavailable", "source range was rejected", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 		}
 		if ctx.Err() != nil {
@@ -257,9 +259,11 @@ func (m *sourceManager) copySourceRange(ctx context.Context, output *os.File, fo
 			if err := waitRetry(ctx, attempt); err != nil {
 				return 0, err
 			}
+		} else {
+			diagnostics = sourceResponseDiagnostics(request, response, requestedRange)
 		}
 	}
-	return 0, problem("source_unavailable", "source range failed")
+	return 0, httpProblem("source_unavailable", "source range failed", diagnostics)
 }
 
 func validRangeResponse(response *http.Response, start, end uint64) bool {

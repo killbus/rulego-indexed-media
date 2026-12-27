@@ -147,6 +147,40 @@ flow may resolve a fresh lease, inspect it, require the same revision, and
 retry production once. FFmpeg transport/server/timeouts retry the same bounded
 invocation, while deterministic exits are terminal.
 
+Source HTTP failures from both inspection and production retain safe evidence
+in an optional `diagnostics` object on the existing `Failure` message:
+
+```json
+{
+  "kind": "source_stale",
+  "message": "source lease was rejected",
+  "diagnostics": {
+    "httpStatus": 403,
+    "track": "audio",
+    "range": {"start": 0, "end": 65535},
+    "urlSha256": "<sha256>"
+  }
+}
+```
+
+`httpStatus` is the upstream response status; 401, 403, 404 and 410 all retain
+the `source_stale` kind and existing message. `track` identifies the selected
+`video` or `audio` representation. `range` records the requested inclusive byte
+bounds, even if a redirect or a clipped initial probe changes the response.
+`urlSha256` hashes the original Go HTTP request URL string with SHA-256, encoded
+as lowercase hexadecimal. A redirect whose final response URL differs also
+adds `responseUrlSha256` using the same encoding. These identities correlate
+requests; they are not media revisions or cache keys.
+
+Only the response that determines the returned failure is recorded. If retries
+are exhausted, diagnostics describe the last attempt; a final transport failure
+without an HTTP response does not reuse an earlier attempt's status. Context
+cancellation, deadlines, input validation, and media parsing failures omit the
+object. Raw URLs, URL credentials and query parameters, request/response headers,
+bodies, and unfiltered network error strings are never included in diagnostics.
+Error classification, retry limits, lease eviction and rule-chain routing remain
+unchanged; the new fields do not themselves refresh a rejected lease.
+
 [`examples/youtube-hls/chain.json`](examples/youtube-hls/chain.json) shows the
 complete paired resolver → `indexedMedia` → `resourceOrigin` composition. Its manifest
 route returns playlist text directly with `responseToBody`; only `.ts` members

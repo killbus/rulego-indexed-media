@@ -187,7 +187,7 @@ func (m *sourceManager) inspectSource(ctx context.Context, source mediaLease) (*
 		go func() {
 			isVideo := track.role == "video"
 			mediaIndex, err := m.discoverIndex(indexContext, track.representation, isVideo)
-			results <- indexResult{index: mediaIndex, err: err, video: isVideo}
+			results <- indexResult{index: mediaIndex, err: withSourceTrack(err, track.role), video: isVideo}
 		}()
 	}
 	bundle := &sourceBundle{source: source}
@@ -213,7 +213,23 @@ func (m *sourceManager) inspectSource(ctx context.Context, source mediaLease) (*
 	return bundle, nil
 }
 
-func (m *sourceManager) doHTTP(ctx context.Context, makeRequest func() (*http.Request, error), maxBytes int64, responseLength func(*http.Response) (int64, bool)) ([]byte, error) {
+func sourceResponseDiagnostics(request *http.Request, response *http.Response, requestedRange sourceByteRange) *sourceHTTPDiagnostics {
+	if response == nil {
+		return nil
+	}
+	hash := sha256.Sum256([]byte(request.URL.String()))
+	diagnostics := &sourceHTTPDiagnostics{
+		HTTPStatus: response.StatusCode, Range: requestedRange, URLSHA256: hex.EncodeToString(hash[:]),
+	}
+	if response.Request != nil && response.Request.URL != nil && response.Request.URL.String() != request.URL.String() {
+		hash := sha256.Sum256([]byte(response.Request.URL.String()))
+		diagnostics.ResponseURLSHA256 = hex.EncodeToString(hash[:])
+	}
+	return diagnostics
+}
+
+func (m *sourceManager) doHTTP(ctx context.Context, makeRequest func() (*http.Request, error), maxBytes int64, requestedRange sourceByteRange, responseLength func(*http.Response) (int64, bool)) ([]byte, error) {
+	var diagnostics *sourceHTTPDiagnostics
 	for attempt := 0; attempt < 3; attempt++ {
 		request, err := makeRequest()
 		if err != nil {
@@ -228,20 +244,20 @@ func (m *sourceManager) doHTTP(ctx context.Context, makeRequest func() (*http.Re
 				return body, nil
 			}
 			if int64(len(body)) > maxBytes {
-				return nil, problem("source_limit", "source response exceeded limit")
+				return nil, httpProblem("source_limit", "source response exceeded limit", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 		} else if response != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 			_ = response.Body.Close()
 			switch response.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
-				return nil, problem("source_stale", "source lease was rejected")
+				return nil, httpProblem("source_stale", "source lease was rejected", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 			if response.StatusCode >= 200 && response.StatusCode < 300 {
-				return nil, problem("invalid_source", "source range response is invalid")
+				return nil, httpProblem("invalid_source", "source range response is invalid", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 			if response.StatusCode != http.StatusTooManyRequests && response.StatusCode < 500 {
-				return nil, problem("source_unavailable", "source request was rejected")
+				return nil, httpProblem("source_unavailable", "source request was rejected", sourceResponseDiagnostics(request, response, requestedRange))
 			}
 		}
 		if ctx.Err() != nil {
@@ -251,9 +267,12 @@ func (m *sourceManager) doHTTP(ctx context.Context, makeRequest func() (*http.Re
 			if err := waitRetry(ctx, attempt); err != nil {
 				return nil, err
 			}
+		} else {
+			// Only the final attempt is evidence; nil means no HTTP response.
+			diagnostics = sourceResponseDiagnostics(request, response, requestedRange)
 		}
 	}
-	return nil, problem("source_unavailable", "source request failed")
+	return nil, httpProblem("source_unavailable", "source request failed", diagnostics)
 }
 
 func waitRetry(ctx context.Context, attempt int) error {
