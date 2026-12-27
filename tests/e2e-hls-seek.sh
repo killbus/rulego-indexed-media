@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-runtime_ref=$(jq -er .runtime "$root/plugin-abi-release.json")
+runtime_ref=$(python3 "$root/tests/plugin_contract.py" env | sed -n 's/^RUNTIME_REF=//p')
 ffoip_server_ref=ghcr.io/killbus/ffmpeg-over-ip-server@sha256:61eb8c18b031b01d4d5a3de8ccc1691314fccb03404d7c6192b436b97ad63427
 ffoip_client_ref=ghcr.io/killbus/ffmpeg-over-ip-client@sha256:58b5061521d705e1bc808d487242759914541f330de3b33be98b73ce367d8f2a
 
@@ -102,6 +102,11 @@ docker network create "$network" >/dev/null
 retry docker pull "$ffoip_server_ref" >/dev/null
 retry docker pull "$ffoip_client_ref" >/dev/null
 retry docker pull "$runtime_ref" >/dev/null
+python3 "$root/tests/plugin_contract.py" runtime --platform linux/amd64
+for artifact in "$INDEXED_PLUGIN" "$FFMPEG_PLUGIN" "$ORIGIN_PLUGIN"; do
+	(cd "$(dirname "$artifact")" && sha256sum --check "$(basename "$artifact").sha256")
+	python3 "$root/tests/plugin_contract.py" sidecar --plugin "$artifact" --platform linux/amd64
+done
 
 docker run --rm --detach --name "$ffoip_container" --network "$network" --network-alias ffoip \
 	-e FFMPEG_OVER_IP_SERVER_ADDRESS=0.0.0.0:5050 \
@@ -174,6 +179,7 @@ chmod -R a+rwX "$run_dir/data"
 start_rulego() {
 	local config_path=${1:-$run_dir/config.conf}
 	docker run --rm --detach --name "$rulego_container" --network "$network" --network-alias rulego \
+		--add-host host.docker.internal:host-gateway \
 		-p 127.0.0.1::9090 \
 		-v "$config_path:/app/config.conf:ro" \
 		-v "$run_dir/node_pool.json:/app/node_pool.json:ro" \
@@ -352,10 +358,8 @@ test "$(jq '[.requests[] | select(.path == "/video.mp4" or .path == "/audio.m4a"
 assert_bounded_ranges "$run_dir/stats-expired.json" "$video_size" "$audio_size"
 
 # Direct test-only composition keeps provider policy and paired lifecycle
-# regressions above unchanged. Each production receives origin-issued limits.
-curl --fail --silent --show-error -H 'Content-Type: application/json' \
-	--data-binary @"$root/tests/e2e/track-modes-chain.json" \
-	"$rulego_url/api/v1/rules/indexed-media-acceptance" >/dev/null
+# regressions above unchanged. Python registers its bounded producer callback
+# before acquiring origin-issued limits and keeps that traversal open to commit.
 python3 "$root/tests/e2e/track_modes.py" run "$run_dir" \
 	--rulego "$rulego_url" --fixture "http://127.0.0.1:${fixture_port}" \
 	--network "$network" --runtime "$runtime_ref"

@@ -27,12 +27,18 @@
     "nodes": [
       {"id": "indexed", "type": "indexedMedia", "configuration": {"root": "ref://indexed-media"}},
       {"id": "origin", "type": "resourceOrigin", "configuration": {"root": "ref://resource-origin"}},
+      {"id": "producer", "type": "restApiCall", "configuration": {
+        "restEndpointUrlPattern": "http://host.docker.internal:0/producer",
+        "requestMethod": "POST", "readTimeoutMs": 180000
+      }},
       {"id": "result", "type": "end"}
     ],
     "connections": [
       {"fromId": "indexed", "toId": "result", "type": "Success"},
       {"fromId": "indexed", "toId": "result", "type": "Failure"},
-      {"fromId": "origin", "toId": "result", "type": "Produce"},
+      {"fromId": "origin", "toId": "producer", "type": "Produce"},
+      {"fromId": "producer", "toId": "result", "type": "Success"},
+      {"fromId": "producer", "toId": "result", "type": "Failure"},
       {"fromId": "origin", "toId": "result", "type": "Success"},
       {"fromId": "origin", "toId": "result", "type": "Failure"}
     ]

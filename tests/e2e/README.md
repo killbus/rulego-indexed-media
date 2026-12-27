@@ -1,14 +1,44 @@
 # Real selected-track acceptance
 
 `tests/e2e-hls-seek.sh` runs only in the owning CI environment. It keeps the
-ABI-pinned runtime, candidate plugin, verified peers, and digest-pinned FFmpeg
+ABI-pinned runtime, candidate plugin, verified peer source fixtures, and digest-pinned FFmpeg
 service/client used by the paired provider example. The example remains paired.
+
+`peers.json` freezes each peer repository, full source commit, archive URL and
+SHA256, and Go module directory. `tests/peer_fixtures.py` downloads and verifies
+those archives, builds origin and the nested ffmpeg plugin through the same
+immutable SDK as the candidate, and verifies both checksum and ABI sidecar
+before exporting `ORIGIN_PLUGIN` and `FFMPEG_PLUGIN`. The existing harness still
+receives those paths plus `INDEXED_PLUGIN`. CI retains `provenance.json`,
+checksums and sidecars with the media evidence. These are functional fixtures;
+shipping-family composition is proved separately by rulego-fleet over exact
+member CI artifacts. Peer binary releases are not prerequisites of this job.
+
+The host contract helper accepts the explicit legacy scalar-runtime record or
+the current runtime map, selecting `runtime.plugin`. Current binary sidecars
+carry `abi_manifest_digest`; `lock_digest` remains release provenance. Runtime
+checks inspect native architecture, host/ABI/recipe labels and the exact embedded
+ABI manifest bytes before the media tests start.
 
 The additional `track-modes-chain.json` exposes test-only raw indexed-media and
 resource-origin operations. The Python harness requests origin-issued staging
 limits, calls inspect and produce with omitted absent fields, and commits one
 requested TS member per reservation. It builds the playlists externally. These
 routes are acceptance infrastructure and are not shipped example endpoints.
+Origin binds each pending generation to the winning acquire request context.
+The harness registers a temporary producer callback reached through the Docker
+host gateway and holds that acquire traversal open through production, staging
+inspection, decoding and commit. It then releases the callback and verifies the
+ready resource survives request completion. Callback and client waits are bounded;
+failure paths release the callback and close the client/server. Ending acquire
+before produce would cancel its lease and allow origin to remove staging.
+
+HTTP operation failures save `operation-failure.json` with status, allowlisted node,
+operation and error kind. `kindSource=body` identifies a returned JSON kind;
+native `responseToBody` instead replaces Failure bodies with the error message,
+so `kindSource=message` identifies an exact match against fixed indexed-node
+messages. Unknown bodies are unclassified. Arbitrary error messages, response
+bodies, URLs and headers are omitted. The sanitized receipt also appears in CI.
 
 `media-tool` uses the existing Go protocol client to explicitly invoke `ffprobe`
 or `ffmpeg`. The peer API/protocol supports both programs; the shell checks JSON
