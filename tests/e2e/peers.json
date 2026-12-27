@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "peers": [
+    {
+      "name": "origin",
+      "repo": "killbus/rulego-resource-origin",
+      "commit": "351a8a9ec64e731e405508fea15806a59bc2a0e6",
+      "archive_url": "https://codeload.github.com/killbus/rulego-resource-origin/tar.gz/351a8a9ec64e731e405508fea15806a59bc2a0e6",
+      "archive_sha256": "ffdad89712004fd8b71fb8853204c9615527b96f60e030bf4b9f8986987f4596",
+      "module_directory": "."
+    },
+    {
+      "name": "ffmpeg",
+      "repo": "killbus/rulego-ffmpeg-over-ip",
+      "commit": "956ed8552b3e8c4b8fd4566b21cd10ead13384a9",
+      "archive_url": "https://codeload.github.com/killbus/rulego-ffmpeg-over-ip/tar.gz/956ed8552b3e8c4b8fd4566b21cd10ead13384a9",
+      "archive_sha256": "827d4ea07ff5a246ce012ca5b9a42af8ec38e062469e3aed270a0666aea42cca",
+      "module_directory": "plugin"
+    }
+  ]
+}

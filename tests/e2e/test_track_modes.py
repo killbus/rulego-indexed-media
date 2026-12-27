@@ -2,14 +2,195 @@
 
 import copy
 from fractions import Fraction
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
-from track_modes import Acceptance, check_seek, decoded_frames, packet_groups, seek_geometry, shifted_fixture
+from track_modes import (Acceptance, OriginProducer, check_seek, decoded_frames,
+                         failure_summary, packet_groups, seek_geometry, shifted_fixture)
+
+
+class OriginProducerTests(unittest.TestCase):
+    def setUp(self):
+        self.finished = threading.Event()
+        self.lease = dict(state="pending", resourceId="a" * 64, generation="b" * 32,
+                          stagingDir="/app/data/resource-origin/staging/fixture/generation")
+        fixture = self
+
+        class Origin(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                request = Request(f"http://127.0.0.1:{fixture.producer.server.server_port}/producer",
+                                  data=json.dumps(fixture.lease).encode(),
+                                  headers={"Content-Type": "application/json"})
+                try:
+                    with urlopen(request, timeout=10) as response:
+                        body = response.read()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except ConnectionError:
+                    pass
+                finally:
+                    fixture.finished.set()
+
+            def log_message(self, *_args):
+                pass
+
+        self.origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+        self.thread = threading.Thread(target=self.origin.serve_forever, daemon=True)
+        self.thread.start()
+        self.producer = OriginProducer(f"http://127.0.0.1:{self.origin.server_port}")
+
+    def tearDown(self):
+        self.origin.shutdown()
+        self.origin.server_close()
+        self.thread.join(timeout=5)
+        self.assertFalse(self.thread.is_alive())
+
+    def test_acquire_stays_live_until_production_finishes(self):
+        with self.producer:
+            with self.producer.reservation(dict(operation="acquire")) as lease:
+                self.assertEqual(lease, self.lease)
+                self.assertFalse(self.finished.is_set())
+                self.assertFalse(self.producer.callbacks[0]["release"].is_set())
+            self.assertTrue(self.finished.wait(5))
+            self.assertTrue(self.producer.callbacks[0]["done"].is_set())
+        self.assertFalse(self.producer.thread.is_alive())
+
+    def test_failed_production_releases_callback_and_closes_client(self):
+        with self.producer:
+            with self.assertRaisesRegex(AssertionError, "simulated media failure"):
+                with self.producer.reservation(dict(operation="acquire")):
+                    raise AssertionError("simulated media failure")
+            self.assertTrue(self.finished.wait(5))
+            self.assertTrue(self.producer.callbacks[0]["done"].is_set())
+        self.assertFalse(self.producer.thread.is_alive())
+
+    def test_missing_callback_closes_acquire_connection(self):
+        with self.producer:
+            # Fail the queue handoff immediately to exercise the bounded wait
+            # path without spending its production timeout in a unit test.
+            from queue import Empty
+            with patch("track_modes.http.client.HTTPConnection") as factory:
+                with patch.object(self.producer.leases, "get", side_effect=Empty):
+                    with self.assertRaisesRegex(AssertionError, "did not enter"):
+                        with self.producer.reservation(dict(operation="acquire")):
+                            self.fail("missing callback must not issue a lease")
+                factory.return_value.close.assert_called_once()
+
+    def test_generated_chain_routes_produce_to_current_callback(self):
+        with self.producer:
+            chain = self.producer.chain()
+            nodes = {node["id"]: node for node in chain["metadata"]["nodes"]}
+            self.assertEqual(nodes["producer"]["configuration"]["restEndpointUrlPattern"],
+                             f"http://host.docker.internal:{self.producer.server.server_port}/producer")
+            self.assertEqual(nodes["producer"]["configuration"]["readTimeoutMs"], 180000)
+            routes = {(edge["fromId"], edge["type"], edge["toId"])
+                      for edge in chain["metadata"]["connections"]}
+            self.assertIn(("origin", "Produce", "producer"), routes)
+            self.assertNotIn(("origin", "Produce", "result"), routes)
+            self.assertIn(("producer", "Success", "result"), routes)
+            self.assertIn(("producer", "Failure", "result"), routes)
+
+
+class RuleSaveTests(unittest.TestCase):
+    def setUp(self):
+        self.runner = object.__new__(Acceptance)
+        self.runner.rulego = "http://127.0.0.1:9090"
+        self.chain = json.loads(Path(__file__).with_name("track-modes-chain.json").read_text(encoding="utf-8"))
+        self.chain["metadata"]["nodes"][2]["configuration"]["restEndpointUrlPattern"] = (
+            "http://host.docker.internal:32123/producer")
+
+    @staticmethod
+    def response(body, status=200):
+        response = io.BytesIO(body)
+        response.status = status
+        return response
+
+    def test_empty_save_acknowledgement_is_followed_by_definition_readback(self):
+        saved = copy.deepcopy(self.chain)
+        saved["ruleChain"]["additionalInfo"].update(username="admin", updateTime="2026/12/28 01:00:00")
+        for status in (200, 201, 204):
+            with self.subTest(status=status):
+                replies = [self.response(b"", status), self.response(json.dumps(saved).encode())]
+                with patch("track_modes.urlopen", side_effect=replies) as opened:
+                    self.runner.save_rule(self.chain)
+                calls = [call.args[0] for call in opened.call_args_list]
+                self.assertEqual([request.get_method() for request in calls], ["POST", "GET"])
+                self.assertTrue(all(request.full_url.endswith("/api/v1/rules/indexed-media-acceptance")
+                                    for request in calls))
+                self.assertEqual(json.loads(calls[0].data), self.chain)
+                self.assertTrue(all(reply.closed for reply in replies))
+
+    def test_readback_drift_and_invalid_operation_json_are_rejected(self):
+        for changed in ("callback", "edge"):
+            saved = copy.deepcopy(self.chain)
+            if changed == "callback":
+                saved["metadata"]["nodes"][2]["configuration"]["restEndpointUrlPattern"] = "http://wrong/producer"
+            else:
+                saved["metadata"]["connections"][2]["toId"] = "result"
+            with self.subTest(changed=changed):
+                replies = [self.response(b""), self.response(json.dumps(saved).encode())]
+                with patch("track_modes.urlopen", side_effect=replies):
+                    with self.assertRaisesRegex(AssertionError, "saved acceptance graph changed"):
+                        self.runner.save_rule(self.chain)
+        for body in (b"", b"not JSON"):
+            with self.subTest(body=body), patch("track_modes.urlopen", return_value=self.response(body)):
+                with self.assertRaises(json.JSONDecodeError):
+                    self.runner.operation("indexed", dict(operation="inspect"))
+
+
+class OperationFailureTests(unittest.TestCase):
+    def test_safe_kind_survives_without_response_secrets(self):
+        payload = json.dumps(dict(kind="unsafe_path", message="private-sentinel",
+                                  diagnostics=dict(url="private-sentinel")))
+        summary = failure_summary(400, "indexed", "produce", payload)
+        self.assertEqual(summary, dict(httpStatus=400, node="indexed", operation="produce",
+                                       kind="unsafe_path", kindSource="body"))
+        self.assertNotIn("private-sentinel", json.dumps(summary))
+
+    def test_unknown_or_malformed_failure_is_redacted(self):
+        for payload in ('{"kind":"private-sentinel"}', '"private-sentinel"',
+                        'private-sentinel', '{"kind":[]}', b'\xff'):
+            with self.subTest(payload=payload):
+                summary = failure_summary(400, "private-sentinel", "private-sentinel", payload)
+                self.assertEqual(summary, dict(httpStatus=400, node="unknown", operation="unknown",
+                                               kind="unclassified", kindSource="unclassified"))
+
+    def test_native_response_to_body_exact_message_classification(self):
+        payload = b"staging directory is outside the configured root"
+        summary = failure_summary(400, "indexed", "produce", payload)
+        self.assertEqual(summary, dict(httpStatus=400, node="indexed", operation="produce",
+                                       kind="unsafe_path", kindSource="message"))
+        for body in (payload + b" private-sentinel", b"private-sentinel " + payload):
+            self.assertEqual(failure_summary(400, "indexed", "produce", body)["kind"], "unclassified")
+        self.assertEqual(failure_summary(400, "origin", "produce", payload)["kind"], "unclassified")
+
+    def test_http_failure_receipt_and_exception_are_sanitized(self):
+        runner = object.__new__(Acceptance)
+        runner.rulego = "http://127.0.0.1:9090"
+        with tempfile.TemporaryDirectory() as directory:
+            runner.evidence = Path(directory)
+            stream = io.BytesIO(b'{"kind":"unsafe_path","message":"private-sentinel"}')
+            error = HTTPError("http://private-sentinel", 400, "private-sentinel", {}, stream)
+            with patch.object(runner, "request", side_effect=error):
+                with self.assertRaisesRegex(AssertionError, "unsafe_path") as caught:
+                    runner.operation("indexed", dict(operation="produce"))
+            self.assertNotIn("private-sentinel", str(caught.exception))
+            receipt = json.loads((runner.evidence / "operation-failure.json").read_text())
+            self.assertEqual(receipt, dict(httpStatus=400, node="indexed", operation="produce",
+                                           kind="unsafe_path", kindSource="body"))
+            self.assertTrue(stream.closed)
 
 
 class MediaEvidenceTests(unittest.TestCase):
