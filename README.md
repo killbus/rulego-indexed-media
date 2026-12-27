@@ -189,6 +189,39 @@ set `share_http_server = true`. Set `publicOrigin` in the
 `manifest-public-origin` JavaScript node to the externally reachable RuleGo
 origin before deployment.
 
+The resolver returns metadata without downloading media. A successful extraction
+can therefore precede a selected format's `available_at` time (Unix seconds). Both
+`normalize-source` and `refresh-normalize` validate the selected video/audio
+timestamps and wait through their native `delay` nodes before the first
+`inspect`. Only the selected pair contributes: the graph takes the later time,
+converts to milliseconds, rounds the remaining wait up, and overwrites
+`metadata.sourceDelayMs` on every successful normalization. Missing or past
+timestamps add no declared wait; they do not guarantee source access.
+
+A present timestamp must be a finite, nonnegative number. Invalid values that
+reach field validation fail with `source_available_at_invalid`; Goja rejects
+raw JSON numbers outside float64 range during parsing, before field validation.
+A required wait above 30,000 ms fails with
+`source_readiness_wait_exceeded`, instead of being shortened into an early read.
+These are transform errors through the existing request/production failure
+routes, not new plugin error kinds. Thirty seconds is this example's request
+policy, not an upstream limit. Provider readiness stays in the graph; the
+generic `indexedMedia` source schema, lease cache and refresh policy are unchanged.
+This wait honors declared readiness; it does not classify every HTTP 403.
+
+Before deployment, verify agreement between resolver and RuleGo wall clocks and
+allow for the wait in request/production deadlines. Each delay uses the dynamic
+`${metadata.sourceDelayMs}` expression (including zero), `overwrite: false`, and
+`maxPendingMsgs: 64`. In the tested RuleGo v1.0.0 runtime, cancellation prevents
+downstream inspection after the timer fires but does not promptly reclaim the
+pending timer; destroy/reload does not cancel and await it. The queue threshold
+is per node, checked non-atomically and before the zero-delay path, so it is not
+a strict global concurrency bound and can reject an already-ready source. Delay
+failures follow the same failure destinations as their normalizers. The native
+node subtracts reserved `_delayOffsetMs` recovery metadata: this graph assumes
+that field is absent, empty or zero, and does not support nonzero resume offsets
+at this readiness boundary.
+
 Playlist publication requires a ready parent descriptor. A successful
 `resourceOrigin` operation can also return a failed, expired, pending or missing
 descriptor; its `Success` relation alone does not authorize publication. Cached

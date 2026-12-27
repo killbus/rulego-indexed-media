@@ -133,7 +133,7 @@
         "name": "Normalize selected representations",
         "additionalInfo": {"layoutX": 2000, "layoutY": 420},
         "configuration": {
-          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source resolution failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!video||!audio||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');var source={'sourceKey':'youtube:'+metadata.videoId,'video':{'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')},'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};var now=Date.now(),earliest=0,urls=[source.video.url,source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(!(expires>now))expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source resolution failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!video||!audio||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');/* selected-source-readiness: selected formats use Unix seconds, delay uses ms. */\nvar sourceAvailableAt = 0, sourceSelectedFormats = [video, audio];\nfor (var sourceReadinessIndex = 0; sourceReadinessIndex < sourceSelectedFormats.length; sourceReadinessIndex++) {\n    var sourceSelectedFormat = sourceSelectedFormats[sourceReadinessIndex];\n    if (!Object.prototype.hasOwnProperty.call(sourceSelectedFormat, 'available_at')) continue;\n    var sourceTimestamp = sourceSelectedFormat.available_at;\n    if (typeof sourceTimestamp !== 'number' || !isFinite(sourceTimestamp) || sourceTimestamp < 0) {\n        throw new Error('source_available_at_invalid: selected format timestamp must be a finite nonnegative number');\n    }\n    sourceAvailableAt = Math.max(sourceAvailableAt, sourceTimestamp);\n}\nvar sourceDelayMs = Math.max(0, Math.ceil(sourceAvailableAt * 1000 - Date.now()));\nif (!isFinite(sourceDelayMs) || sourceDelayMs > 30000) {\n    throw new Error('source_readiness_wait_exceeded: selected format requires more than 30000ms');\n}\nmetadata.sourceDelayMs = String(sourceDelayMs);\nvar source={'sourceKey':'youtube:'+metadata.videoId,'video':{'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')},'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};var now=Date.now(),earliest=0,urls=[source.video.url,source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(!(expires>now))expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
         }
       },
       {
@@ -350,7 +350,7 @@
         "name": "Normalize refreshed lease",
         "additionalInfo": {"layoutX": 3440, "layoutY": 1180},
         "configuration": {
-          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source refresh failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!video||!audio||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');var source={'sourceKey':'youtube:'+metadata.videoId,'video':{'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')},'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};var now=Date.now(),earliest=0,urls=[source.video.url,source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(!(expires>now))expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source refresh failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!video||!audio||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');/* selected-source-readiness: selected formats use Unix seconds, delay uses ms. */\nvar sourceAvailableAt = 0, sourceSelectedFormats = [video, audio];\nfor (var sourceReadinessIndex = 0; sourceReadinessIndex < sourceSelectedFormats.length; sourceReadinessIndex++) {\n    var sourceSelectedFormat = sourceSelectedFormats[sourceReadinessIndex];\n    if (!Object.prototype.hasOwnProperty.call(sourceSelectedFormat, 'available_at')) continue;\n    var sourceTimestamp = sourceSelectedFormat.available_at;\n    if (typeof sourceTimestamp !== 'number' || !isFinite(sourceTimestamp) || sourceTimestamp < 0) {\n        throw new Error('source_available_at_invalid: selected format timestamp must be a finite nonnegative number');\n    }\n    sourceAvailableAt = Math.max(sourceAvailableAt, sourceTimestamp);\n}\nvar sourceDelayMs = Math.max(0, Math.ceil(sourceAvailableAt * 1000 - Date.now()));\nif (!isFinite(sourceDelayMs) || sourceDelayMs > 30000) {\n    throw new Error('source_readiness_wait_exceeded: selected format requires more than 30000ms');\n}\nmetadata.sourceDelayMs = String(sourceDelayMs);\nvar source={'sourceKey':'youtube:'+metadata.videoId,'video':{'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')},'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};var now=Date.now(),earliest=0,urls=[source.video.url,source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(!(expires>now))expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
         }
       },
       {
@@ -522,6 +522,34 @@
         "configuration": {
           "jsScript": "if(metadata.kind==='manifest')throw new Error('manifest production failed: '+String(msg.failureKind||msg.state||'producer_failed'));return {'msg':msg,'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
         }
+      },
+      {
+        "id": "source-availability-delay",
+        "type": "delay",
+        "name": "Wait for selected media availability",
+        "additionalInfo": {
+          "layoutX": 2120,
+          "layoutY": 560
+        },
+        "configuration": {
+          "delayMs": "${metadata.sourceDelayMs}",
+          "overwrite": false,
+          "maxPendingMsgs": 64
+        }
+      },
+      {
+        "id": "refresh-availability-delay",
+        "type": "delay",
+        "name": "Wait for refreshed media availability",
+        "additionalInfo": {
+          "layoutX": 3320,
+          "layoutY": 1320
+        },
+        "configuration": {
+          "delayMs": "${metadata.sourceDelayMs}",
+          "overwrite": false,
+          "maxPendingMsgs": 64
+        }
       }
     ],
     "connections": [
@@ -542,7 +570,7 @@
       {"fromId":"source-resolver-retry","toId":"normalize-source","type":"Success"},
       {"fromId":"source-retry-switch","toId":"resolution-failure-switch","type":"Fail"},
       {"fromId":"source-resolver-retry","toId":"resolution-failure-switch","type":"Failure"},
-      {"fromId":"normalize-source","toId":"inspect","type":"Success"},
+      {"fromId":"normalize-source","toId":"source-availability-delay","type":"Success"},
       {"fromId":"inspect","toId":"inspection-branch","type":"Success"},
       {"fromId":"normalize-source","toId":"resolution-failure-switch","type":"Failure"},
       {"fromId":"inspect","toId":"resolution-failure-switch","type":"Failure"},
@@ -589,7 +617,7 @@
       {"fromId":"refresh-resolver-retry","toId":"refresh-normalize","type":"Success"},
       {"fromId":"refresh-retry-switch","toId":"production-fail-request","type":"Fail"},
       {"fromId":"refresh-resolver-retry","toId":"production-fail-request","type":"Failure"},
-      {"fromId":"refresh-normalize","toId":"refresh-inspect","type":"Success"},
+      {"fromId":"refresh-normalize","toId":"refresh-availability-delay","type":"Success"},
       {"fromId":"refresh-inspect","toId":"refresh-produce-request","type":"Success"},
       {"fromId":"refresh-produce-request","toId":"refresh-produce","type":"Success"},
       {"fromId":"refresh-produce","toId":"commit-request","type":"Success"},
@@ -600,7 +628,11 @@
       {"fromId":"stale-switch","toId":"production-fail-request","type":"Fail"},
       {"fromId":"produce-request","toId":"production-fail-request","type":"Failure"},
       {"fromId":"production-fail-request","toId":"production-fail","type":"Success"},
-      {"fromId":"production-fail","toId":"production-fail-response","type":"Success"}
+      {"fromId":"production-fail","toId":"production-fail-response","type":"Success"},
+      {"fromId":"source-availability-delay","toId":"inspect","type":"Success"},
+      {"fromId":"source-availability-delay","toId":"resolution-failure-switch","type":"Failure"},
+      {"fromId":"refresh-availability-delay","toId":"refresh-inspect","type":"Success"},
+      {"fromId":"refresh-availability-delay","toId":"production-fail-request","type":"Failure"}
     ]
   }
 }

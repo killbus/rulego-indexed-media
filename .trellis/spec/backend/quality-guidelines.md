@@ -289,3 +289,95 @@ bundle := bundles[lease.SourceKey]
 // Correct: access data and its verified indexes remain atomic.
 bundle := bundles[hashCompleteLease(lease)]
 ```
+
+## Scenario: YouTube resolver source readiness
+
+### 1. Scope / Trigger
+
+Apply when maintaining the paired YouTube example's initial or refreshed source
+normalization. Metadata-only extraction can finish before the selected media is
+available. Provider sequencing belongs to the example graph, not the generic
+indexed-media source schema or the resolver's caches.
+
+### 2. Signatures
+
+- Selected resolver formats may declare `available_at` as Unix seconds.
+- `normalize-source` and `refresh-normalize` emit the existing inspect request
+  and overwrite `metadata.sourceDelayMs` with an integer millisecond string.
+- Success paths are `normalize-source -> source-availability-delay -> inspect`
+  and `refresh-normalize -> refresh-availability-delay -> refresh-inspect`.
+- Each native delay uses `${metadata.sourceDelayMs}`, `overwrite: false` and
+  `maxPendingMsgs: 64`; Failure reaches the corresponding normalizer's existing
+  destination (`resolution-failure-switch` or `production-fail-request`).
+
+### 3. Contracts
+
+- Retain existing pair selection. Consider only those selected video/audio
+  formats; ignore timestamps on unselected formats.
+- Validate every present timestamp as a finite, nonnegative number, then use
+  `max(0, ceil(maxSelectedAvailableAt * 1000 - Date.now()))`. Missing and past
+  values add no declared wait, including when prior metadata contains a wait.
+- Reject a wait exceeding 30,000 ms, including conversion overflow. Never cap
+  it and proceed before the declared time. This is the example's bounded request
+  policy, not an upstream maximum or a guarantee that every HTTP 403 is timing.
+- Preserve URL/header/codec/container normalization, lease expiry, cache keys
+  and generic plugin error kinds. Recompute readiness after every fresh resolve,
+  including refresh; cached leases were already gated before inspection.
+- Require agreement between resolver and consumer wall clocks and allow the
+  bounded wait in request/production deadlines. The native node subtracts reserved
+  `_delayOffsetMs`: this composition supports only absent, empty or zero offsets.
+- With the tested RuleGo v1.0.0 delay, cancellation prevents downstream dispatch
+  after the timer fires but does not promptly reclaim the timer. Destroy/reload
+  does not cancel and await timers. The per-node queue threshold is non-atomic
+  and checked before the zero-delay fast path; it is not a strict global bound.
+
+### 4. Validation & Error Matrix
+
+- Missing/past timestamps -> dynamic zero delay -> ordinary inspection.
+- Future selected timestamps within budget -> wait for the later selected track.
+- Present null, string, boolean, object, array, negative or non-finite timestamp
+  -> transform Failure with `source_available_at_invalid`, without source reads.
+- Raw JSON numbers outside float64 range (for example `1e309`) -> Goja JSON
+  parse Failure before field validation; the same failure route still applies.
+- Required wait above 30,000 ms -> transform Failure with
+  `source_readiness_wait_exceeded`, without truncating the wait.
+- Delay configuration/evaluation/queue failure -> existing request or active
+  production failure route; no parallel Success edge may bypass this boundary.
+
+### 5. Good / Base / Bad Cases
+
+- Good: selected video needs 1 second and audio needs 2 seconds; both are inspected
+  after 2 seconds, even if an unselected format declares a later timestamp.
+- Base: neither selected track declares readiness; overwrite stale delay metadata
+  with `0` and continue through the dynamic native delay.
+- Bad: deleting a resolver cache to make extraction slow enough to hide a missing
+  readiness contract, or treating a previous extraction's wait as valid on refresh.
+- Bad: routing normalizer Success both to the delay and directly to inspection.
+
+### 6. Tests Required
+
+- Execute both shipped normalizers with a controlled clock, covering selected
+  maximum, single declared timestamp, missing/past/zero, fractional rounding,
+  30-second boundary, invalid values, overflow and ignored unselected formats.
+- Assert safe errors and unchanged normalized lease structure/selection/headers.
+- Retain the real shipped connections in native-engine tests. Verify both later
+  video and later audio prevent inspection before their deadline; missing values
+  overwrite stale delay metadata and pass through the native zero-delay path.
+- Exercise transform rejection and native delay Failure through existing active
+  production cleanup. Assert all incoming/outgoing readiness edges to reject
+  duplicate or bypass routes, not merely the presence of one correct edge.
+- Local composition tests establish the graph contract. Endpoint readiness and
+  player behavior still require runtime evidence in the target deployment.
+
+### 7. Wrong vs Correct
+
+```javascript
+// Wrong: a bounded sleep may still read before the provider's declared time.
+metadata.sourceDelayMs = String(Math.min(30000, requiredWaitMs));
+
+// Correct: reject excessive waits through the existing failure route.
+if (!isFinite(requiredWaitMs) || requiredWaitMs > 30000) {
+    throw new Error('source_readiness_wait_exceeded');
+}
+metadata.sourceDelayMs = String(requiredWaitMs);
+```
