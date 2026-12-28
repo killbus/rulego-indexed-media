@@ -1,10 +1,10 @@
 module github.com/killbus/rulego-indexed-media
 
-go 1.25.0
+go 1.26.12
 
 require (
 	github.com/killbus/rulego-ffmpeg-over-ip v0.5.0
-	github.com/rulego/rulego v1.0.0
+	github.com/rulego/rulego v1.0.1
 )
 
 require (
