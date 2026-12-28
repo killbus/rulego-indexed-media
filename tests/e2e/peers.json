@@ -4,17 +4,17 @@
     {
       "name": "origin",
       "repo": "killbus/rulego-resource-origin",
-      "commit": "351a8a9ec64e731e405508fea15806a59bc2a0e6",
-      "archive_url": "https://codeload.github.com/killbus/rulego-resource-origin/tar.gz/351a8a9ec64e731e405508fea15806a59bc2a0e6",
-      "archive_sha256": "ffdad89712004fd8b71fb8853204c9615527b96f60e030bf4b9f8986987f4596",
+      "commit": "7751e47c05aafe084690eae8b42dbd75449cfc28",
+      "archive_url": "https://codeload.github.com/killbus/rulego-resource-origin/tar.gz/7751e47c05aafe084690eae8b42dbd75449cfc28",
+      "archive_sha256": "eace7689ddcf1d5055a000f0c63897ddf6fb1e9da1d2d9b0c76309ab35647fb1",
       "module_directory": "."
     },
     {
       "name": "ffmpeg",
       "repo": "killbus/rulego-ffmpeg-over-ip",
-      "commit": "956ed8552b3e8c4b8fd4566b21cd10ead13384a9",
-      "archive_url": "https://codeload.github.com/killbus/rulego-ffmpeg-over-ip/tar.gz/956ed8552b3e8c4b8fd4566b21cd10ead13384a9",
-      "archive_sha256": "827d4ea07ff5a246ce012ca5b9a42af8ec38e062469e3aed270a0666aea42cca",
+      "commit": "8e7c5d323d1f02a5667b01ff2bd218b6c2b8c879",
+      "archive_url": "https://codeload.github.com/killbus/rulego-ffmpeg-over-ip/tar.gz/8e7c5d323d1f02a5667b01ff2bd218b6c2b8c879",
+      "archive_sha256": "12dd675c08ef465da757d1601cc72f12b619fadf2157e5d782b4908b956afc60",
       "module_directory": "plugin"
     }
   ]
