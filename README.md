@@ -247,6 +247,75 @@ selection must include it in any cache key used before inspection. The shipped
 YouTube example continues to select a pair. Old short-lived cache
 entries may expire naturally; retained media data is not moved or deleted.
 
+### Cold-entry sharing and the audio profile
+
+The video graph retains its original routes, AVC 1080p plus M4A selection,
+paired revision domain and default publication keys. The companion
+examples/youtube-hls/audio-chain.json pins audio-m4a, selects ba[ext=m4a], and
+uses /youtube-audio/:videoId/index.m3u8 and the corresponding member route.
+It passes only the audio representation to indexedMedia; the plugin owns the
+single-track timeline and revision. Audio manifest, lease and publication keys
+are separate from video keys. Both graphs still produce and commit real 0.ts
+bytes before returning a ready manifest.
+
+Each graph calls its own work-entry node fragment through shared-cold-work:
+type=flow, targetId=<chainId>:work-entry, extend=true, sharedTimeoutMs=60000,
+sharedKey derived from metadata.workKey and sharedCallerMetadata=[publicOrigin].
+The work fragment has no edge back to the entry or presentation nodes. Keeping
+it in the same chain retains the existing ChainCache owner. Its one successful
+output contains a ready descriptor and a relative manifest, with no source URLs
+or headers. The entry renders each subscriber's origin after shared completion,
+then removes presentation metadata before metadataToHeaders; final manifest
+response metadata contains only Content-Type.
+
+The opaque SHA256 equivalence key includes the graph revision, media ID, fixed
+profile and selector, deployment access and egress scopes, stage and initial
+member. Configure accessScope and egressScope as trusted opaque deployment
+identifiers whenever permissions, cookies, proxy or provider policy differ;
+never put credential values in these scopes. Changing provider selection or
+policy requires updating that identity. publicOrigin affects rendering and is
+excluded from work/cache/resource identity. Set it per caller or through the
+deployment global property; localhost remains an example fallback.
+
+After successful gated inspection, the graph stores the complete current lease
+under its revision key and a profile-scoped latest pointer with expiry,
+readiness and segment durations. A new root can reuse it before a manifest or
+first member exists. It verifies the pointer, revision key, source identity,
+profile, readiness and expiry, then performs normal Acquire/Produce/Commit.
+This graph hint never replaces the plugin's complete normalized lease index
+key. Expired, stale and revision-mismatched hints are evicted; cache loss still
+follows ordinary resolution. Member requests retain the ready parent check.
+The pointer carries the normalization observation as resolvedAtMs; cached work
+retains that timestamp rather than renewing it. A late callback compares its
+complete source and timestamp before changing revision/latest/manifest hints.
+The graph uses the optional CompareAndMutate cache capability to compare all
+related snapshots and update or delete the keys under one owner operation.
+Conflicts trigger at most three snapshot attempts; a newer lease is preserved,
+and unsupported caches fail explicitly. This capability is required on the
+host's MemoryCache and its NamespaceCache bridge. There is no fallback to
+separate Set/Delete calls.
+
+Initial resolution, transient retries and stale refresh share at most two
+resolver calls per work. Every invocation sends the wrapper's optional
+work_timeout_seconds as the whole remaining seconds of the entry's original
+60-second workDeadlineMs, capped at 60; less than one second fails before a
+new resolver call. Refresh never renews the deadline. The existing
+timeout_seconds=180 continues to mean the wrapper's execution-only clock.
+Existing Range retry, storage, publication and retention limits are unchanged.
+
+These examples require a host containing the opt-in shared flow contract and
+atomic cache capability, plus a wrapper accepting work_timeout_seconds. The original released dependencies
+in go.mod do not provide the new host contract. Native composition tests use a
+temporary modfile pointing to the candidate RuleGo core; deployment must build
+the host and plugins against a matching ABI and separately verify registration,
+configuration, HTTP responses and actual audio/video consumers. Shared work is
+pending-only, single-process, bounded to 16 works, 32 subscribers per work,
+1 MiB output and 60 seconds, with no queue or renewal. Example tests establish
+graph contracts, not deployed performance or consumer playback.
+Pure profile, readiness, expiry, budget and lease snapshot tests run with the
+declared module dependency. Only full patched-core composition tests require
+the cold_start_integration build tag in addition to the temporary modfile.
+
 ## Breaking migration in v0.3.0
 
 The source module identity is `github.com/killbus/rulego-indexed-media`. This is
