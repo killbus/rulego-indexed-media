@@ -34,6 +34,7 @@ func exampleLifecycleGraph(t *testing.T, ids []string, replacements map[string]s
 	}
 	var nodes []json.RawMessage
 	for _, node := range example.Metadata.Nodes {
+		node = exampleAtomicUnitNode(t, node)
 		var identity struct{ ID string }
 		if err := json.Unmarshal(node, &identity); err != nil {
 			t.Fatal(err)
@@ -75,12 +76,14 @@ func exampleLifecycleGraph(t *testing.T, ids []string, replacements map[string]s
 
 func TestExamplePublicationRequiresReadyParent(t *testing.T) {
 	parent := strings.Repeat("b", 64)
-	for _, start := range []string{"parent-origin", "commit-switch", "production-fail"} {
+	// The shared child now returns its descriptor to this entry boundary. It
+	// cannot call presentation from inside M9; retain the same readiness matrix.
+	for _, start := range []string{"shared-cold-work", "production-fail"} {
 		for _, state := range []string{"ready", "failed", "expired", "pending", "not_found", ""} {
 			t.Run(start+"/"+state, func(t *testing.T) {
-				engine := exampleLifecycleGraph(t, []string{"parent-origin", "commit-switch", "manifest-response", "manifest-public-origin", "production-fail", "production-fail-response"}, map[string]string{
-					"parent-origin":   "return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};",
-					"production-fail": "return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};",
+				engine := exampleLifecycleGraph(t, []string{"shared-cold-work", "manifest-response", "manifest-public-origin", "production-fail", "production-fail-response"}, map[string]string{
+					"shared-cold-work": "return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};",
+					"production-fail":  "return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};",
 				})
 				body, _ := json.Marshal(map[string]string{"state": state, "resourceId": parent, "failureKind": "production_timeout"})
 				input := types.NewMsgWithJsonData(string(body))
@@ -115,10 +118,10 @@ func TestExampleCachedManifestChecksParent(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			engine := exampleLifecycleGraph(t, []string{
 				"manifest-response", "manifest-request", "manifest-cache-switch", "cached-parent-request", "cached-parent-lookup",
-				"cached-parent-switch", "cached-manifest-response", "manifest-public-origin", "source-resolve-request",
+				"cached-parent-switch", "cached-manifest-response", "manifest-public-origin", "shared-cold-work",
 			}, map[string]string{
-				"cached-parent-lookup":   "if(msg.operation!=='resolve'||msg.member!=='0.ts'||msg.resourceId!==metadata.parentResourceId)throw new Error('invalid parent lookup');metadata.parentChecked='true';metadata.resourceOriginState=metadata.testState;metadata.resourceOriginUrl='/stale-location';return {msg:{state:metadata.testState,resourceId:msg.resourceId},metadata:metadata,msgType:msgType,dataType:'JSON'};",
-				"source-resolve-request": "return {msg:{resolve:true,parentChecked:metadata.parentChecked},metadata:metadata,msgType:msgType,dataType:'JSON'};",
+				"cached-parent-lookup": "if(msg.operation!=='resolve'||msg.member!=='0.ts'||msg.resourceId!==metadata.parentResourceId)throw new Error('invalid parent lookup');metadata.parentChecked='true';metadata.resourceOriginState=metadata.testState;metadata.resourceOriginUrl='/stale-location';return {msg:{state:metadata.testState,resourceId:msg.resourceId},metadata:metadata,msgType:msgType,dataType:'JSON'};",
+				"shared-cold-work":     "throw new Error('cold handoff observed');",
 			})
 			const key = "indexed-media:manifest:youtube:fixture01:avc-1080-m4a:indexed-ts-v2"
 			parent, revision := strings.Repeat("b", 64), strings.Repeat("a", 64)
@@ -154,20 +157,16 @@ func TestExampleCachedManifestChecksParent(t *testing.T) {
 					t.Errorf("lookup changed the shared manifest mapping: %v", cacheErr)
 				}
 			}))
-			if gotErr != nil {
-				t.Fatal(gotErr)
-			}
 			if state == "ready" {
+				if gotErr != nil {
+					t.Fatal(gotErr)
+				}
 				if !strings.HasPrefix(output.GetData(), "#EXTM3U\n") || !strings.Contains(output.GetData(), "?parentResourceId="+parent) {
 					t.Fatalf("ready cached response: %s", output.GetData())
 				}
 			} else {
-				var result struct {
-					Resolve       bool   `json:"resolve"`
-					ParentChecked string `json:"parentChecked"`
-				}
-				if err := json.Unmarshal(output.GetBytes(), &result); err != nil || !result.Resolve || result.ParentChecked != "true" {
-					t.Fatalf("unready parent did not resolve afresh: %s, %v", output.GetData(), err)
+				if gotErr == nil || !strings.Contains(gotErr.Error(), "cold handoff observed") || output.Metadata.GetValue("parentChecked") != "true" {
+					t.Fatalf("unready parent did not enter shared cold work: %s, %v", output.GetData(), gotErr)
 				}
 			}
 		})

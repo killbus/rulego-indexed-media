@@ -28,3 +28,5 @@ require (
 	golang.org/x/sys v0.19.0 // indirect
 	golang.org/x/text v0.14.0 // indirect
 )
+
+replace github.com/rulego/rulego => github.com/killbus/rulego v0.0.0-20261231092201-a2aba1bc9e17

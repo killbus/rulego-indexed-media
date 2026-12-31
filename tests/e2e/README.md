@@ -40,6 +40,25 @@ so `kindSource=message` identifies an exact match against fixed indexed-node
 messages. Unknown bodies are unclassified. Arbitrary error messages, response
 bodies, URLs and headers are omitted. The sanitized receipt also appears in CI.
 
+After each failed initial manifest request, `owner_error_trace.py` reads the
+existing native `/logs/debug` records for the sanitizer and its seven direct
+Failure sources. The selected host requires explicit node IDs. This adds one
+2-second total diagnostic budget per failed attempt, with no diagnostic retry;
+the manifest request, its timeout, exit code and four-attempt policy stay the
+same. No host rebuild or plugin ABI change is required. Each page is limited to
+8 records and 64 KiB. Raw responses go only to an automatically closed anonymous
+temporary file; saved `manifest-owner-trace-N.json` and CI stdout contain fixed
+chain/node IDs, exact allowlisted reasons, byte counts and scoped hashes.
+An original owner is reported only for complete node pages with one owner and
+one matching sanitizer message/error hash. Request timestamps from those
+messages must lie in the request window; callback timestamps may arrive later
+within the diagnostic window. Debug callbacks are asynchronous: their timestamps cannot
+establish execution order or stage duration. Missing, ambiguous, oversized and
+unknown-envelope observations are explicit; they do not establish a product
+cause. No polling is added for callbacks arriving after their page was read,
+and missing matches remain inconclusive. Tests run through the existing Python
+discovery command below.
+
 `media-tool` uses the existing Go protocol client to explicitly invoke `ffprobe`
 or `ffmpeg`. The peer API/protocol supports both programs; the shell checks JSON
 FFprobe support against the actual pinned service before starting acceptance.

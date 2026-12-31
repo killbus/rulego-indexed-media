@@ -223,8 +223,23 @@ jq -e '
 ' "$run_dir/saved-chain.json" >/dev/null
 
 manifest_url="$rulego_url/youtube/fixture01/index.m3u8"
-retry curl --fail --silent --show-error --max-time 180 -D "$run_dir/index.headers" \
-	-o "$run_dir/index.m3u8" "$manifest_url"
+manifest_attempt=0
+request_initial_manifest() {
+	manifest_attempt=$((manifest_attempt + 1))
+	local status started_ms
+	started_ms=$(python3 -c 'import time; print(time.time_ns() // 1000000)')
+	if curl --fail-with-body --silent --show-error --max-time 180 -D "$run_dir/index.headers" \
+		-o "$run_dir/index.m3u8" "$manifest_url"; then
+		return 0
+	else
+		status=$?
+	fi
+	python3 "$root/tests/e2e/manifest_failure.py" "$run_dir" "$manifest_attempt" "$status" || true
+	python3 "$root/tests/e2e/owner_error_trace.py" "$run_dir" "$rulego_url" "$manifest_attempt" "$started_ms" || true
+	rm -f -- "$run_dir/index.m3u8" || true
+	return "$status"
+}
+retry request_initial_manifest
 grep -Eq '^HTTP/[^ ]+ 200 ' "$run_dir/index.headers"
 grep -Fxq '#EXT-X-PLAYLIST-TYPE:VOD' "$run_dir/index.m3u8"
 grep -Fxq '#EXT-X-ENDLIST' "$run_dir/index.m3u8"

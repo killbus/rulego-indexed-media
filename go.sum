@@ -29,6 +29,8 @@ github.com/gorilla/websocket v1.5.0/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/ad
 github.com/ianlancetaylor/demangle v0.0.0-20220319035150-800ac71e25c2/go.mod h1:aYm2/VgdVmcIU8iMfdMvDMsRAQjcfZSKFby6HOFvi/w=
 github.com/julienschmidt/httprouter v1.3.0 h1:U0609e9tgbseu3rBINet9P48AI/D3oJs4dN7jwJOQ1U=
 github.com/julienschmidt/httprouter v1.3.0/go.mod h1:JR6WtHb+2LUe8TCKY3cZOxFyyO8IZAc4RVcycCCAKdM=
+github.com/killbus/rulego v0.0.0-20261231092201-a2aba1bc9e17 h1:qNHmWxPQfMmGM14VWFfvInCTq9I4eHkMzkOxw1fngQE=
+github.com/killbus/rulego v0.0.0-20261231092201-a2aba1bc9e17/go.mod h1:C+5ohZtTIBNB4l1UY3aVLX+OKAXOHbryRn0I3+no8cs=
 github.com/killbus/rulego-ffmpeg-over-ip v0.5.0 h1:4jeQQTATep8oP1BumDO/DftVAxlDz1SYzU6eA0xxfwU=
 github.com/killbus/rulego-ffmpeg-over-ip v0.5.0/go.mod h1:fpV01hwuDScnVCeElVxAThstrXAcb+mbQLRt/fSGHqE=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
