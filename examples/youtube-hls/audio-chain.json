@@ -1,0 +1,1379 @@
+{
+  "ruleChain": {
+    "id": "youtube-indexed-audio-hls",
+    "name": "YouTube audio through generic indexed media",
+    "root": true,
+    "debugMode": false,
+    "additionalInfo": {
+      "noDefaultInput": true,
+      "runLogMode": "off"
+    }
+  },
+  "metadata": {
+    "firstNodeIndex": 0,
+    "endpoints": [
+      {
+        "id": "http-audio",
+        "type": "endpoint/http",
+        "name": "YouTube indexed HLS",
+        "additionalInfo": {
+          "layoutX": 80,
+          "layoutY": 500
+        },
+        "debugMode": false,
+        "configuration": {
+          "server": "ref://:9090",
+          "allowCors": false,
+          "readTimeout": 30,
+          "writeTimeout": 300,
+          "idleTimeout": 60,
+          "disableKeepalive": false
+        },
+        "processors": null,
+        "routers": [
+          {
+            "id": "manifest",
+            "params": [
+              "GET"
+            ],
+            "from": {
+              "path": "/youtube-audio/:videoId/index.m3u8",
+              "processors": []
+            },
+            "to": {
+              "path": "youtube-indexed-audio-hls:manifest-request",
+              "wait": true,
+              "processors": [
+                "metadataToHeaders",
+                "responseToBody"
+              ]
+            }
+          },
+          {
+            "id": "segment",
+            "params": [
+              "GET"
+            ],
+            "from": {
+              "path": "/youtube-audio/:videoId/segments/:revision/:segment",
+              "processors": []
+            },
+            "to": {
+              "path": "youtube-indexed-audio-hls:segment-request",
+              "wait": true,
+              "processors": [
+                "resourceOriginResponse"
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "id": "manifest-request",
+        "type": "jsTransform",
+        "name": "Check cached YouTube manifest",
+        "additionalInfo": {
+          "layoutX": 320,
+          "layoutY": 300
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nmetadata.profile='audio-m4a';metadata.videoId=String(metadata.videoId||'');metadata.workDeadlineMs=String(Date.now()+60000);function sha256(text){\nvar b=unescape(encodeURIComponent(text)),w=[],h=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],k=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];\nfunction r(x,n){return (x>>>n)|(x<<(32-n));}\nvar len=b.length;b+='\\x80';while(b.length%64!==56)b+='\\x00';\nfor(var i=0;i<b.length;i++)w[i>>2]=(w[i>>2]||0)|(b.charCodeAt(i)<<(24-(i%4)*8));w.push(0,len*8);\nfor(var offset=0;offset<w.length;offset+=16){var a=h.slice(),v=[];\nfor(var j=0;j<64;j++){var x=v[j-15],y=v[j-2];v[j]=j<16?w[offset+j]:((r(x,7)^r(x,18)^(x>>>3))+v[j-16]+(r(y,17)^r(y,19)^(y>>>10))+v[j-7])|0;\nvar t=(a[7]+(r(a[4],6)^r(a[4],11)^r(a[4],25))+((a[4]&a[5])^(~a[4]&a[6]))+k[j]+v[j])|0;\nvar u=((r(a[0],2)^r(a[0],13)^r(a[0],22))+((a[0]&a[1])^(a[0]&a[2])^(a[1]&a[2])))|0;a=[(t+u)|0,a[0],a[1],a[2],(a[3]+t)|0,a[4],a[5],a[6]];}\nfor(var z=0;z<8;z++)h[z]=(h[z]+a[z])|0;}return h.map(function(x){return ('00000000'+(x>>>0).toString(16)).slice(-8);}).join('');}\nvar profile=String(metadata.profile||'avc-1080-m4a'),access=String(metadata.accessScope||'deployment-default'),egress=String(metadata.egressScope||'deployment-default');\nif(profile!=='avc-1080-m4a'&&profile!=='audio-m4a')throw new Error('invalid profile');\nvar selector=profile==='audio-m4a'?'ba[ext=m4a]':\"bv*[height>=1080][vcodec~='^(avc1|h264)']+ba[ext=m4a]\";\nvar scope=(access==='deployment-default'&&egress==='deployment-default')?'':':'+sha256(JSON.stringify([access,egress]));\nmetadata.profile=profile;metadata.selection=selector;metadata.routeBase=profile==='audio-m4a'?'/youtube-audio/':'/youtube/';\nmetadata.manifestCacheKey='indexed-media:manifest:youtube:'+metadata.videoId+scope+':'+profile+':indexed-ts-v2';\nmetadata.leaseCachePrefix='indexed-media:lease:'+metadata.videoId+scope+(profile==='avc-1080-m4a'?'':':'+profile+':indexed-ts-v2')+':';\nmetadata.effectiveLeaseCacheKey=metadata.leaseCachePrefix+'latest';\nmetadata.workKey=sha256(JSON.stringify(['youtube-cold-start-r1',metadata.videoId,profile,selector,access,egress,'initial','0']));\nvar id=String(metadata.videoId||'');if(!/^[A-Za-z0-9_-]{6,32}$/.test(id))throw new Error('invalid videoId');metadata.phase='initial';metadata.statusCode='';metadata.errorBody='';\nvar cache=$ctx.ChainCache(),key=metadata.manifestCacheKey,valid=false;ensureAtomicCache(cache);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[key]);if(!Object.prototype.hasOwnProperty.call(snap.values,key))break;\nvar cached=cacheRecord(snap.values[key]);if(cached){var revision=String(cached.revision||''),parent=String(cached.parentResourceId||''),manifest=String(cached.manifest||''),expires=Number(cached.leaseExpiresAtMs||0);\nvalid=/^[0-9a-f]{64}$/.test(parent)&&/^[0-9a-f]{64}$/.test(revision)&&manifest.indexOf('#EXTM3U\\n')===0&&expires>Date.now()&&cache.Has(metadata.leaseCachePrefix+revision);\nif(valid){metadata.parentResourceId=parent;metadata.revision=revision;metadata.manifest=manifest;metadata.leaseExpiresAtMs=String(expires);var lease=cacheRecord(cache.Has(metadata.effectiveLeaseCacheKey)?cache.Get(metadata.effectiveLeaseCacheKey):null);metadata.sourceResolvedAtMs=String(Number(lease&&lease.resolvedAtMs||0));break;}}\nif(cacheMutate(cache,snap,{},[key],'1ms'))break;if(attempt===2)throw new Error('lease_cache_conflict');}\nreturn {msg:{cached:valid},metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "manifest-cache-switch",
+        "type": "jsSwitch",
+        "name": "Use cached manifest or resolve source",
+        "additionalInfo": {
+          "layoutX": 560,
+          "layoutY": 300
+        },
+        "configuration": {
+          "jsScript": "return [msg.cached===true?'Cached':'Resolve'];"
+        }
+      },
+      {
+        "id": "cached-manifest-response",
+        "type": "jsTransform",
+        "name": "Return cached HLS playlist",
+        "additionalInfo": {
+          "layoutX": 800,
+          "layoutY": 160
+        },
+        "configuration": {
+          "jsScript": "if(msg.state!=='ready'||String(msg.resourceId||'')!==metadata.parentResourceId)throw new Error('cached manifest parent is unavailable');return {'msg':metadata.manifest,'metadata':{'Content-Type':'application/vnd.apple.mpegurl','publicOrigin':String(metadata.publicOrigin||'')},'msgType':msgType,'dataType':'TEXT'};"
+        }
+      },
+      {
+        "id": "source-resolve-request",
+        "type": "jsTransform",
+        "name": "Resolve requested YouTube source",
+        "additionalInfo": {
+          "layoutX": 800,
+          "layoutY": 300
+        },
+        "configuration": {
+          "jsScript": "var attempts=Number(metadata.resolverAttempts||0);if(attempts>=2)throw new Error('resolver retry budget exhausted');var remaining=Math.min(60,Math.floor((Number(metadata.workDeadlineMs||0)-Date.now())/1000));if(!(remaining>=1))throw new Error('shared work deadline exhausted');metadata.resolverAttempts=String(attempts+1);var request={'timeout_seconds':180,'work_timeout_seconds':remaining,'args':['--quiet','--no-warnings','--no-playlist','--skip-download','--cookies','/data/yt.txt','-f',metadata.selection||\"bv*[height>=1080][vcodec~='^(avc1|h264)']+ba[ext=m4a]\",'-S','res:1080','--print',metadata.profile==='audio-m4a'?'%(.{id,url,ext,vcodec,acodec,http_headers,available_at})j':'%(.{id,requested_formats})j','https://www.youtube.com/watch?v='+metadata.videoId]};metadata.resolverRequest=JSON.stringify(request);return {msg:request,metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "source-resolver",
+        "type": "restApiCall",
+        "name": "Call yt-dlp resolver",
+        "additionalInfo": {
+          "layoutX": 1040,
+          "layoutY": 420
+        },
+        "configuration": {
+          "restEndpointUrlPattern": "http://ytdlp:8080/run",
+          "requestMethod": "POST",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+          },
+          "readTimeoutMs": 200000,
+          "maxParallelRequestsCount": 8
+        }
+      },
+      {
+        "id": "source-retry-switch",
+        "type": "jsSwitch",
+        "name": "Retry transient resolver failure",
+        "additionalInfo": {
+          "layoutX": 1280,
+          "layoutY": 560
+        },
+        "configuration": {
+          "jsScript": "var code=Number(metadata.statusCode||0);return [Number(metadata.resolverAttempts||0)<2&&(code===0||code===429||(code>=500&&code<600))?'Retry':'Fail'];"
+        }
+      },
+      {
+        "id": "source-retry-delay",
+        "type": "delay",
+        "name": "Back off resolver retry",
+        "additionalInfo": {
+          "layoutX": 1520,
+          "layoutY": 560
+        },
+        "configuration": {
+          "delayMs": "200",
+          "maxPendingMsgs": 64
+        }
+      },
+      {
+        "id": "source-resolver-retry",
+        "type": "restApiCall",
+        "name": "Retry yt-dlp resolver once",
+        "additionalInfo": {
+          "layoutX": 1760,
+          "layoutY": 560
+        },
+        "configuration": {
+          "restEndpointUrlPattern": "http://ytdlp:8080/run",
+          "requestMethod": "POST",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+          },
+          "readTimeoutMs": 200000,
+          "maxParallelRequestsCount": 8
+        }
+      },
+      {
+        "id": "normalize-source",
+        "type": "jsTransform",
+        "name": "Normalize selected representations",
+        "additionalInfo": {
+          "layoutX": 2000,
+          "layoutY": 420
+        },
+        "configuration": {
+          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source resolution failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[media],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!audio||(metadata.profile!=='audio-m4a'&&!video)||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');/* selected-source-readiness: selected formats use Unix seconds, delay uses ms. */\nvar sourceAvailableAt = 0, sourceSelectedFormats = metadata.profile==='audio-m4a'?[audio]:[video, audio];\nfor (var sourceReadinessIndex = 0; sourceReadinessIndex < sourceSelectedFormats.length; sourceReadinessIndex++) {\n    var sourceSelectedFormat = sourceSelectedFormats[sourceReadinessIndex];\n    if (!Object.prototype.hasOwnProperty.call(sourceSelectedFormat, 'available_at')) continue;\n    var sourceTimestamp = sourceSelectedFormat.available_at;\n    if (typeof sourceTimestamp !== 'number' || !isFinite(sourceTimestamp) || sourceTimestamp < 0) {\n        throw new Error('source_available_at_invalid: selected format timestamp must be a finite nonnegative number');\n    }\n    sourceAvailableAt = Math.max(sourceAvailableAt, sourceTimestamp);\n}\nvar sourceDelayMs = Math.max(0, Math.ceil(sourceAvailableAt * 1000 - Date.now()));\nif (!isFinite(sourceDelayMs) || sourceDelayMs > 30000) {\n    throw new Error('source_readiness_wait_exceeded: selected format requires more than 30000ms');\n}\nmetadata.sourceDelayMs = String(sourceDelayMs);metadata.sourceReadyAtMs=String(sourceAvailableAt*1000);\nvar source={'sourceKey':'youtube:'+metadata.videoId,'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};if(metadata.profile!=='audio-m4a')source.video={'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')};var now=Date.now(),earliest=0,urls=source.video?[source.video.url,source.audio.url]:[source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(earliest>0&&!(expires>now))throw new Error('source lease expired');if(earliest===0)expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.sourceResolvedAtMs=String(now);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "inspect",
+        "type": "indexedMedia",
+        "name": "Inspect indexed media",
+        "additionalInfo": {
+          "layoutX": 2240,
+          "layoutY": 420
+        },
+        "configuration": {
+          "root": "ref://indexed-media"
+        }
+      },
+      {
+        "id": "inspection-branch",
+        "type": "jsSwitch",
+        "name": "Route inspected lease",
+        "additionalInfo": {
+          "layoutX": 2480,
+          "layoutY": 420
+        },
+        "configuration": {
+          "jsScript": "return [metadata.phase==='initial'?'Initial':'Produce'];"
+        }
+      },
+      {
+        "id": "parent-acquire-request",
+        "type": "jsTransform",
+        "name": "Build VOD playlist and acquire parent",
+        "additionalInfo": {
+          "layoutX": 2720,
+          "layoutY": 260
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nvar revision=String(msg.revision||''),segments=msg.segments||[];if(!/^[0-9a-f]{64}$/.test(revision)||segments.length<1)throw new Error('invalid source timeline');var expires=Number(metadata.leaseExpiresAtMs||0),ttl=Math.floor(expires-Date.now());if(!(ttl>0))throw new Error('source lease expired before inspection completed');metadata.leaseCacheTtl=String(ttl)+'ms';saveLease(revision,segments,expires);var max=0,lines=['#EXTM3U','#EXT-X-VERSION:3'];for(var i=0;i<segments.length;i++){var d=Number(segments[i].duration);if(!(d>0))throw new Error('invalid segment duration');if(d>max)max=d;}lines.push('#EXT-X-TARGETDURATION:'+Math.ceil(max),'#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:VOD','#EXT-X-INDEPENDENT-SEGMENTS');for(var j=0;j<segments.length;j++)lines.push('#EXTINF:'+Number(segments[j].duration).toFixed(6)+',',(metadata.routeBase||'/youtube/')+metadata.videoId+'/segments/'+revision+'/'+j+'.ts');lines.push('#EXT-X-ENDLIST','');metadata.revision=revision;metadata.manifest=lines.join('\\n');return {'msg':{'operation':'acquire','key':'youtube:'+metadata.videoId+':hls'+(metadata.profile==='audio-m4a'?':audio-m4a':'')+((metadata.accessScope&&metadata.accessScope!=='deployment-default')||(metadata.egressScope&&metadata.egressScope!=='deployment-default')?':'+metadata.workKey:''),'fingerprint':'indexed-ts-v2:'+revision,'ttlMs':21600000,'maxBytes':33554432,'productionTimeoutMs':300000},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "parent-origin",
+        "type": "resourceOrigin",
+        "name": "Initial member resource",
+        "additionalInfo": {
+          "layoutX": 2960,
+          "layoutY": 260
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "parent-produce-request",
+        "type": "jsTransform",
+        "name": "Produce initial member",
+        "additionalInfo": {
+          "layoutX": 3200,
+          "layoutY": 460
+        },
+        "configuration": {
+          "jsScript": "metadata.resourceId=String(msg.resourceId);metadata.generation=String(msg.generation);metadata.stagingDir=String(msg.stagingDir);metadata.maxBytes=String(msg.maxBytes);metadata.publishBy=String(msg.publishBy);metadata.entrypoint='0.ts';metadata.kind='manifest';return {'msg':{'operation':'produce','source':JSON.parse(metadata.source),'expectedRevision':metadata.revision,'segment':0,'stagingDir':metadata.stagingDir,'maxBytes':Number(metadata.maxBytes),'publishBy':metadata.publishBy},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "segment-request",
+        "type": "jsTransform",
+        "name": "Resolve manifest parent",
+        "additionalInfo": {
+          "layoutX": 320,
+          "layoutY": 800
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nmetadata.profile='audio-m4a';metadata.videoId=String(metadata.videoId||'');metadata.workDeadlineMs=String(Date.now()+60000);function sha256(text){\nvar b=unescape(encodeURIComponent(text)),w=[],h=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225],k=[1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];\nfunction r(x,n){return (x>>>n)|(x<<(32-n));}\nvar len=b.length;b+='\\x80';while(b.length%64!==56)b+='\\x00';\nfor(var i=0;i<b.length;i++)w[i>>2]=(w[i>>2]||0)|(b.charCodeAt(i)<<(24-(i%4)*8));w.push(0,len*8);\nfor(var offset=0;offset<w.length;offset+=16){var a=h.slice(),v=[];\nfor(var j=0;j<64;j++){var x=v[j-15],y=v[j-2];v[j]=j<16?w[offset+j]:((r(x,7)^r(x,18)^(x>>>3))+v[j-16]+(r(y,17)^r(y,19)^(y>>>10))+v[j-7])|0;\nvar t=(a[7]+(r(a[4],6)^r(a[4],11)^r(a[4],25))+((a[4]&a[5])^(~a[4]&a[6]))+k[j]+v[j])|0;\nvar u=((r(a[0],2)^r(a[0],13)^r(a[0],22))+((a[0]&a[1])^(a[0]&a[2])^(a[1]&a[2])))|0;a=[(t+u)|0,a[0],a[1],a[2],(a[3]+t)|0,a[4],a[5],a[6]];}\nfor(var z=0;z<8;z++)h[z]=(h[z]+a[z])|0;}return h.map(function(x){return ('00000000'+(x>>>0).toString(16)).slice(-8);}).join('');}\nvar profile=String(metadata.profile||'avc-1080-m4a'),access=String(metadata.accessScope||'deployment-default'),egress=String(metadata.egressScope||'deployment-default');\nif(profile!=='avc-1080-m4a'&&profile!=='audio-m4a')throw new Error('invalid profile');\nvar selector=profile==='audio-m4a'?'ba[ext=m4a]':\"bv*[height>=1080][vcodec~='^(avc1|h264)']+ba[ext=m4a]\";\nvar scope=(access==='deployment-default'&&egress==='deployment-default')?'':':'+sha256(JSON.stringify([access,egress]));\nmetadata.profile=profile;metadata.selection=selector;metadata.routeBase=profile==='audio-m4a'?'/youtube-audio/':'/youtube/';\nmetadata.manifestCacheKey='indexed-media:manifest:youtube:'+metadata.videoId+scope+':'+profile+':indexed-ts-v2';\nmetadata.leaseCachePrefix='indexed-media:lease:'+metadata.videoId+scope+(profile==='avc-1080-m4a'?'':':'+profile+':indexed-ts-v2')+':';\nmetadata.effectiveLeaseCacheKey=metadata.leaseCachePrefix+'latest';\nmetadata.workKey=sha256(JSON.stringify(['youtube-cold-start-r1',metadata.videoId,profile,selector,access,egress,'initial','0']));\nensureAtomicCache($ctx.ChainCache());var id=String(metadata.videoId||''),revision=String(metadata.revision||''),match=/^([0-9]+)\\.ts$/.exec(String(metadata.segment||''));if(!/^[A-Za-z0-9_-]{6,32}$/.test(id)||!/^[0-9a-f]{64}$/.test(revision)||!match)throw new Error('invalid segment path');metadata.videoId=id;metadata.revision=revision;metadata.segment=String(Number(match[1]));var parent=String(metadata.parentResourceId||'');if(!/^[0-9a-f]{64}$/.test(parent))return {'msg':{'state':'failed','failureKind':'parent_unavailable'},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};return {'msg':{'operation':'resolve','resourceId':parent},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "parent-lookup",
+        "type": "resourceOrigin",
+        "name": "Resolve manifest parent",
+        "additionalInfo": {
+          "layoutX": 560,
+          "layoutY": 800
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "parent-ready-switch",
+        "type": "jsSwitch",
+        "name": "Reuse initial member or produce child",
+        "additionalInfo": {
+          "layoutX": 800,
+          "layoutY": 800
+        },
+        "configuration": {
+          "jsScript": "if(msg.state!=='ready')return ['Unavailable'];return [metadata.segment==='0'?'Initial':'Child'];"
+        }
+      },
+      {
+        "id": "initial-resolve-request",
+        "type": "jsTransform",
+        "name": "Resolve initial member",
+        "additionalInfo": {
+          "layoutX": 1040,
+          "layoutY": 700
+        },
+        "configuration": {
+          "jsScript": "return {'msg':{'operation':'resolve','resourceId':String(msg.resourceId||''),'member':'0.ts'},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "initial-resolve",
+        "type": "resourceOrigin",
+        "name": "Initial member resource",
+        "additionalInfo": {
+          "layoutX": 1280,
+          "layoutY": 700
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "child-acquire-request",
+        "type": "jsTransform",
+        "name": "Acquire demand member",
+        "additionalInfo": {
+          "layoutX": 1040,
+          "layoutY": 900
+        },
+        "configuration": {
+          "jsScript": "return {'msg':{'operation':'acquire','key':'youtube:'+metadata.videoId+':'+metadata.revision+':segment:'+metadata.segment+(metadata.profile==='audio-m4a'?':audio-m4a':'')+((metadata.accessScope&&metadata.accessScope!=='deployment-default')||(metadata.egressScope&&metadata.egressScope!=='deployment-default')?':'+metadata.workKey:''),'fingerprint':'indexed-ts-v2','parentResourceId':String(msg.resourceId||''),'ttlMs':600000,'maxBytes':33554432,'productionTimeoutMs':300000},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "child-origin",
+        "type": "resourceOrigin",
+        "name": "Demand member resource",
+        "additionalInfo": {
+          "layoutX": 1280,
+          "layoutY": 900
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "segment-production-context",
+        "type": "jsTransform",
+        "name": "Bind demand production lease",
+        "additionalInfo": {
+          "layoutX": 1520,
+          "layoutY": 900
+        },
+        "configuration": {
+          "jsScript": "metadata.resourceId=String(msg.resourceId);metadata.generation=String(msg.generation);metadata.stagingDir=String(msg.stagingDir);metadata.maxBytes=String(msg.maxBytes);metadata.publishBy=String(msg.publishBy);metadata.entrypoint=metadata.segment+'.ts';metadata.kind='segment';metadata.phase='segment';metadata.resolverAttempts='0';metadata.retry='0';return {'msg':msg,'metadata':metadata,'msgType':msgType,'dataType':dataType};"
+        }
+      },
+      {
+        "id": "segment-source-switch",
+        "type": "jsSwitch",
+        "name": "Reuse cached source lease",
+        "additionalInfo": {
+          "layoutX": 1760,
+          "layoutY": 900
+        },
+        "configuration": {
+          "jsScript": "var cache=$ctx.ChainCache();return [cache.Has((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision)?'Cached':'Resolve'];"
+        }
+      },
+      {
+        "id": "cached-produce-request",
+        "type": "jsTransform",
+        "name": "Produce from cached source lease",
+        "additionalInfo": {
+          "layoutX": 2000,
+          "layoutY": 800
+        },
+        "configuration": {
+          "jsScript": "var cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision;\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nfor(var attempt=0;attempt<3;attempt++){\nif(!cache.Has(latestKey)||!cache.Has(key))throw new Error('invalid cached lease');\nvar latest=String(cache.Get(latestKey)),alias=String(cache.Get(key)),expected={};expected[latestKey]=latest;expected[key]=alias;\nif(!cache.CompareAndMutate(expected,[],{},[],'1ms'))continue;\nvar lease=JSON.parse(latest),source=JSON.parse(alias),now=Date.now(),expires=Number(lease.leaseExpiresAtMs),ready=Number(lease.readyAtMs),resolvedAt=Number(lease.resolvedAtMs||0);\nif(lease.revision!==metadata.revision||JSON.stringify(lease.source)!==JSON.stringify(source)||!isFinite(expires)||expires<=now||!isFinite(ready)||ready>now||!isFinite(resolvedAt))throw new Error('invalid cached lease');\nmetadata.source=JSON.stringify(source);metadata.sourceResolvedAtMs=String(resolvedAt);metadata.leaseExpiresAtMs=String(expires);metadata.sourceReadyAtMs=String(ready);\nreturn {'msg':{'operation':'produce','source':source,'expectedRevision':metadata.revision,'segment':Number(metadata.segment),'stagingDir':metadata.stagingDir,'maxBytes':Number(metadata.maxBytes),'publishBy':metadata.publishBy},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};}\nthrow new Error('lease_cache_conflict');"
+        }
+      },
+      {
+        "id": "segment-resolve-request",
+        "type": "jsTransform",
+        "name": "Resolve source for demand member",
+        "additionalInfo": {
+          "layoutX": 2000,
+          "layoutY": 1000
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nmetadata.statusCode='';metadata.errorBody='';var cache=$ctx.ChainCache(),prior=cacheRecord(cache.Has((metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')))?cache.Get((metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest'))):null);if(prior){metadata.previousLeaseSource=JSON.stringify(prior.source);metadata.previousLeaseResolvedAtMs=String(Number(prior.resolvedAtMs||0));}var attempts=Number(metadata.resolverAttempts||0);if(attempts>=2)throw new Error('resolver retry budget exhausted');var remaining=Math.min(60,Math.floor((Number(metadata.workDeadlineMs||0)-Date.now())/1000));if(!(remaining>=1))throw new Error('shared work deadline exhausted');metadata.resolverAttempts=String(attempts+1);var request={'timeout_seconds':180,'work_timeout_seconds':remaining,'args':['--quiet','--no-warnings','--no-playlist','--skip-download','--cookies','/data/yt.txt','-f',metadata.selection||\"bv*[height>=1080][vcodec~='^(avc1|h264)']+ba[ext=m4a]\",'-S','res:1080','--print',metadata.profile==='audio-m4a'?'%(.{id,url,ext,vcodec,acodec,http_headers,available_at})j':'%(.{id,requested_formats})j','https://www.youtube.com/watch?v='+metadata.videoId]};metadata.resolverRequest=JSON.stringify(request);return {msg:request,metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "produce-request",
+        "type": "jsTransform",
+        "name": "Verify revision and produce member",
+        "additionalInfo": {
+          "layoutX": 2720,
+          "layoutY": 580
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nif(String(msg.revision||'')!==String(metadata.revision||'')){metadata.invalidationSource=metadata.previousLeaseSource||metadata.source;metadata.invalidationResolvedAtMs=metadata.previousLeaseResolvedAtMs||metadata.sourceResolvedAtMs;invalidateLease();throw new Error('source revision changed');}var expires=Number(metadata.leaseExpiresAtMs||0),ttl=Math.floor(expires-Date.now());if(!(ttl>0))throw new Error('source lease expired before inspection completed');metadata.leaseCacheTtl=String(ttl)+'ms';var revision=metadata.revision,segments=msg.segments||[];saveLease(revision,segments,expires);return {'msg':{'operation':'produce','source':JSON.parse(metadata.source),'expectedRevision':metadata.revision,'segment':Number(metadata.segment||0),'stagingDir':metadata.stagingDir,'maxBytes':Number(metadata.maxBytes),'publishBy':metadata.publishBy},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "produce",
+        "type": "indexedMedia",
+        "name": "Produce one indexed member",
+        "additionalInfo": {
+          "layoutX": 3440,
+          "layoutY": 700
+        },
+        "configuration": {
+          "root": "ref://indexed-media"
+        }
+      },
+      {
+        "id": "stale-switch",
+        "type": "jsSwitch",
+        "name": "Refresh one stale source lease",
+        "additionalInfo": {
+          "layoutX": 3440,
+          "layoutY": 940
+        },
+        "configuration": {
+          "jsScript": "return [String(msg.kind||'')==='source_stale'&&Number(metadata.resolverAttempts||0)<2&&metadata.retry!=='1'?'Refresh':'Fail'];"
+        }
+      },
+      {
+        "id": "refresh-request",
+        "type": "jsTransform",
+        "name": "Refresh source lease once",
+        "additionalInfo": {
+          "layoutX": 3680,
+          "layoutY": 940
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nmetadata.retry='1';metadata.phase='refresh';metadata.statusCode='';metadata.errorBody='';invalidateLease();var attempts=Number(metadata.resolverAttempts||0);if(attempts>=2)throw new Error('resolver retry budget exhausted');var remaining=Math.min(60,Math.floor((Number(metadata.workDeadlineMs||0)-Date.now())/1000));if(!(remaining>=1))throw new Error('shared work deadline exhausted');metadata.resolverAttempts=String(attempts+1);var request={'timeout_seconds':180,'work_timeout_seconds':remaining,'args':['--quiet','--no-warnings','--no-playlist','--skip-download','--cookies','/data/yt.txt','-f',metadata.selection||\"bv*[height>=1080][vcodec~='^(avc1|h264)']+ba[ext=m4a]\",'-S','res:1080','--print',metadata.profile==='audio-m4a'?'%(.{id,url,ext,vcodec,acodec,http_headers,available_at})j':'%(.{id,requested_formats})j','https://www.youtube.com/watch?v='+metadata.videoId]};metadata.resolverRequest=JSON.stringify(request);return {msg:request,metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "refresh-resolver",
+        "type": "restApiCall",
+        "name": "Refresh yt-dlp source lease",
+        "additionalInfo": {
+          "layoutX": 3920,
+          "layoutY": 940
+        },
+        "configuration": {
+          "restEndpointUrlPattern": "http://ytdlp:8080/run",
+          "requestMethod": "POST",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+          },
+          "readTimeoutMs": 200000,
+          "maxParallelRequestsCount": 8
+        }
+      },
+      {
+        "id": "refresh-retry-switch",
+        "type": "jsSwitch",
+        "name": "Retry transient refresh failure",
+        "additionalInfo": {
+          "layoutX": 4160,
+          "layoutY": 1080
+        },
+        "configuration": {
+          "jsScript": "var code=Number(metadata.statusCode||0);return [Number(metadata.resolverAttempts||0)<2&&(code===0||code===429||(code>=500&&code<600))?'Retry':'Fail'];"
+        }
+      },
+      {
+        "id": "refresh-retry-delay",
+        "type": "delay",
+        "name": "Back off refresh retry",
+        "additionalInfo": {
+          "layoutX": 3920,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "delayMs": "200",
+          "maxPendingMsgs": 64
+        }
+      },
+      {
+        "id": "refresh-resolver-retry",
+        "type": "restApiCall",
+        "name": "Retry yt-dlp refresh once",
+        "additionalInfo": {
+          "layoutX": 3680,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "restEndpointUrlPattern": "http://ytdlp:8080/run",
+          "requestMethod": "POST",
+          "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+          },
+          "readTimeoutMs": 200000,
+          "maxParallelRequestsCount": 8
+        }
+      },
+      {
+        "id": "refresh-normalize",
+        "type": "jsTransform",
+        "name": "Normalize refreshed lease",
+        "additionalInfo": {
+          "layoutX": 3440,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "jsScript": "var outer=msg;if(typeof outer==='string')outer=JSON.parse(outer);if(!outer||Number(outer.exit_code)!==0)throw new Error('source refresh failed');var media=JSON.parse(String(outer.stdout||'').trim()),formats=media.requested_formats||[media],video=null,audio=null;for(var i=0;i<formats.length;i++){var f=formats[i]||{};if(!video&&f.vcodec&&f.vcodec!=='none'&&(!f.acodec||f.acodec==='none'))video=f;if(!audio&&f.acodec&&f.acodec!=='none'&&(!f.vcodec||f.vcodec==='none'))audio=f;}if(!audio||(metadata.profile!=='audio-m4a'&&!video)||String(media.id)!==String(metadata.videoId))throw new Error('resolver returned invalid media');/* selected-source-readiness: selected formats use Unix seconds, delay uses ms. */\nvar sourceAvailableAt = 0, sourceSelectedFormats = metadata.profile==='audio-m4a'?[audio]:[video, audio];\nfor (var sourceReadinessIndex = 0; sourceReadinessIndex < sourceSelectedFormats.length; sourceReadinessIndex++) {\n    var sourceSelectedFormat = sourceSelectedFormats[sourceReadinessIndex];\n    if (!Object.prototype.hasOwnProperty.call(sourceSelectedFormat, 'available_at')) continue;\n    var sourceTimestamp = sourceSelectedFormat.available_at;\n    if (typeof sourceTimestamp !== 'number' || !isFinite(sourceTimestamp) || sourceTimestamp < 0) {\n        throw new Error('source_available_at_invalid: selected format timestamp must be a finite nonnegative number');\n    }\n    sourceAvailableAt = Math.max(sourceAvailableAt, sourceTimestamp);\n}\nvar sourceDelayMs = Math.max(0, Math.ceil(sourceAvailableAt * 1000 - Date.now()));\nif (!isFinite(sourceDelayMs) || sourceDelayMs > 30000) {\n    throw new Error('source_readiness_wait_exceeded: selected format requires more than 30000ms');\n}\nmetadata.sourceDelayMs = String(sourceDelayMs);metadata.sourceReadyAtMs=String(sourceAvailableAt*1000);\nvar source={'sourceKey':'youtube:'+metadata.videoId,'audio':{'url':String(audio.url||''),'headers':audio.http_headers||{},'container':String(audio.ext||''),'codec':String(audio.acodec||'')}};if(metadata.profile!=='audio-m4a')source.video={'url':String(video.url||''),'headers':video.http_headers||{},'container':String(video.ext||''),'codec':String(video.vcodec||'')};var now=Date.now(),earliest=0,urls=source.video?[source.video.url,source.audio.url]:[source.audio.url];for(var u=0;u<urls.length;u++){var query=String(urls[u]).split('?');if(query.length<2)continue;var fields=query.slice(1).join('?').split('&');for(var q=0;q<fields.length;q++){var pair=fields[q].split('=');if(pair[0]!=='expire')continue;var epoch=Number(String(pair.slice(1).join('=')).split('#')[0]);if(isFinite(epoch)&&epoch>0&&(earliest===0||epoch<earliest))earliest=epoch;}}var expires=earliest>0?earliest*1000-300000:0;if(earliest>0&&!(expires>now))throw new Error('source lease expired');if(earliest===0)expires=now+600000;var cap=now+21600000;if(expires>cap)expires=cap;expires=Math.floor(expires);metadata.source=JSON.stringify(source);metadata.sourceResolvedAtMs=String(now);metadata.leaseExpiresAtMs=String(expires);metadata.leaseCacheTtl=String(Math.max(1,expires-now))+'ms';return {'msg':{'operation':'inspect','source':source},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "refresh-inspect",
+        "type": "indexedMedia",
+        "name": "Verify refreshed source revision",
+        "additionalInfo": {
+          "layoutX": 3200,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "root": "ref://indexed-media"
+        }
+      },
+      {
+        "id": "refresh-produce-request",
+        "type": "jsTransform",
+        "name": "Retry with verified source lease",
+        "additionalInfo": {
+          "layoutX": 2960,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nif(String(msg.revision||'')!==String(metadata.revision||'')){metadata.invalidationSource=metadata.previousLeaseSource||metadata.source;metadata.invalidationResolvedAtMs=metadata.previousLeaseResolvedAtMs||metadata.sourceResolvedAtMs;invalidateLease();throw new Error('source revision changed');}var expires=Number(metadata.leaseExpiresAtMs||0),ttl=Math.floor(expires-Date.now());if(!(ttl>0))throw new Error('source lease expired before inspection completed');metadata.leaseCacheTtl=String(ttl)+'ms';var revision=metadata.revision,segments=msg.segments||[];saveLease(revision,segments,expires);return {'msg':{'operation':'produce','source':JSON.parse(metadata.source),'expectedRevision':metadata.revision,'segment':Number(metadata.segment||0),'stagingDir':metadata.stagingDir,'maxBytes':Number(metadata.maxBytes),'publishBy':metadata.publishBy},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "refresh-produce",
+        "type": "indexedMedia",
+        "name": "Produce with refreshed lease",
+        "additionalInfo": {
+          "layoutX": 2720,
+          "layoutY": 1180
+        },
+        "configuration": {
+          "root": "ref://indexed-media"
+        }
+      },
+      {
+        "id": "commit-request",
+        "type": "jsTransform",
+        "name": "Commit produced member",
+        "additionalInfo": {
+          "layoutX": 3680,
+          "layoutY": 700
+        },
+        "configuration": {
+          "jsScript": "return {'msg':{'operation':'commit','resourceId':metadata.resourceId,'generation':metadata.generation,'entrypoint':metadata.entrypoint},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "commit",
+        "type": "resourceOrigin",
+        "name": "Publish produced member",
+        "additionalInfo": {
+          "layoutX": 3920,
+          "layoutY": 700
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "commit-switch",
+        "type": "jsSwitch",
+        "name": "Return playlist or segment",
+        "additionalInfo": {
+          "layoutX": 4160,
+          "layoutY": 700
+        },
+        "configuration": {
+          "jsScript": "return [metadata.kind==='manifest'?'Manifest':'Segment'];"
+        }
+      },
+      {
+        "id": "manifest-response",
+        "type": "jsTransform",
+        "name": "Return HLS playlist",
+        "additionalInfo": {
+          "layoutX": 4400,
+          "layoutY": 420
+        },
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nvar parent=String(msg.resourceId||'');if(msg.state!=='ready'||!/^[0-9a-f]{64}$/.test(parent))throw new Error('manifest parent unavailable: '+String(msg.failureKind||msg.state||'invalid_descriptor'));var lines=String(metadata.manifest||'').split('\\n');for(var i=0;i<lines.length;i++)if(lines[i].charAt(0)==='/')lines[i]+='?parentResourceId='+parent;metadata.manifest=lines.join('\\n');var expires=Number(metadata.leaseExpiresAtMs||0),ttl=Math.floor(expires-Date.now());if(!(ttl>0))throw new Error('source lease expired before manifest publication');var value={'manifest':String(metadata.manifest||''),'revision':String(metadata.revision||''),'leaseExpiresAtMs':expires,'parentResourceId':parent};saveManifest(value,String(ttl)+'ms');return {'msg':metadata.manifest,'metadata':{'Content-Type':'application/vnd.apple.mpegurl','publicOrigin':String(metadata.publicOrigin||'')},'msgType':msgType,'dataType':'TEXT'};"
+        }
+      },
+      {
+        "id": "manifest-public-origin",
+        "type": "jsTransform",
+        "name": "Bind public media origin",
+        "additionalInfo": {
+          "layoutX": 4640,
+          "layoutY": 420
+        },
+        "configuration": {
+          "jsScript": "var publicOrigin=String(metadata.publicOrigin||(typeof global!=='undefined'&&global.publicOrigin)||'http://localhost:9090').replace(/\\/+$/,'');var lines=String(msg||'').split('\\n');for(var i=0;i<lines.length;i++)if(lines[i].charAt(0)==='/')lines[i]=publicOrigin+lines[i];delete metadata.publicOrigin;return {'msg':lines.join('\\n'),'metadata':metadata,'msgType':msgType,'dataType':'TEXT'};"
+        }
+      },
+      {
+        "id": "production-fail-request",
+        "type": "jsTransform",
+        "name": "Close failed production",
+        "additionalInfo": {
+          "layoutX": 3440,
+          "layoutY": 1460
+        },
+        "configuration": {
+          "jsScript": "return {'msg':{'operation':'fail','resourceId':metadata.resourceId,'generation':metadata.generation,'kind':String(msg.kind||'producer_failed')},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "production-fail",
+        "type": "resourceOrigin",
+        "name": "Record failed production",
+        "additionalInfo": {
+          "layoutX": 3680,
+          "layoutY": 1460
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "resolution-failure-switch",
+        "type": "jsSwitch",
+        "name": "Close an active production lease",
+        "additionalInfo": {
+          "layoutX": 2000,
+          "layoutY": 1320
+        },
+        "configuration": {
+          "jsScript": "return [metadata.resourceId?'Production':'Request'];"
+        }
+      },
+      {
+        "id": "request-error",
+        "type": "jsTransform",
+        "name": "Return source resolution failure",
+        "additionalInfo": {
+          "layoutX": 2240,
+          "layoutY": 1460
+        },
+        "configuration": {
+          "jsScript": "throw new Error(String((msg&&msg.message)||metadata.errorBody||'source resolution failed'));"
+        }
+      },
+      {
+        "id": "cached-parent-request",
+        "type": "jsTransform",
+        "name": "Check cached manifest parent",
+        "additionalInfo": {
+          "layoutX": 800,
+          "layoutY": 20
+        },
+        "configuration": {
+          "jsScript": "return {'msg':{'operation':'resolve','resourceId':metadata.parentResourceId,'member':'0.ts'},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "cached-parent-lookup",
+        "type": "resourceOrigin",
+        "name": "Resolve cached manifest parent",
+        "additionalInfo": {
+          "layoutX": 1040,
+          "layoutY": 20
+        },
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "cached-parent-switch",
+        "type": "jsSwitch",
+        "name": "Serve only a ready manifest parent",
+        "additionalInfo": {
+          "layoutX": 1280,
+          "layoutY": 20
+        },
+        "configuration": {
+          "jsScript": "return [msg.state==='ready'&&String(msg.resourceId||'')===metadata.parentResourceId?'Ready':'Resolve'];"
+        }
+      },
+      {
+        "id": "segment-parent-switch",
+        "type": "jsSwitch",
+        "name": "Require an issued parent ID",
+        "additionalInfo": {
+          "layoutX": 440,
+          "layoutY": 800
+        },
+        "configuration": {
+          "jsScript": "return [msg.operation==='resolve'?'Resolve':'Unavailable'];"
+        }
+      },
+      {
+        "id": "parent-unavailable",
+        "type": "jsTransform",
+        "name": "Return unavailable parent without reserving",
+        "additionalInfo": {
+          "layoutX": 1040,
+          "layoutY": 1100
+        },
+        "configuration": {
+          "jsScript": "metadata.resourceOriginState='failed';delete metadata.resourceOriginUrl;delete metadata.resourceOriginErrorKind;return {'msg':{'state':'failed','resourceId':String(msg.resourceId||metadata.parentResourceId||''),'failureKind':'parent_unavailable'},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "production-fail-response",
+        "type": "jsTransform",
+        "name": "Return failed publication",
+        "additionalInfo": {
+          "layoutX": 3920,
+          "layoutY": 1460
+        },
+        "configuration": {
+          "jsScript": "if(metadata.kind==='manifest')throw new Error('manifest production failed: '+String(msg.failureKind||msg.state||'producer_failed'));return {'msg':msg,'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "source-availability-delay",
+        "type": "delay",
+        "name": "Wait for selected media availability",
+        "additionalInfo": {
+          "layoutX": 2120,
+          "layoutY": 560
+        },
+        "configuration": {
+          "delayMs": "${metadata.sourceDelayMs}",
+          "overwrite": false,
+          "maxPendingMsgs": 64
+        }
+      },
+      {
+        "id": "refresh-availability-delay",
+        "type": "delay",
+        "name": "Wait for refreshed media availability",
+        "additionalInfo": {
+          "layoutX": 3320,
+          "layoutY": 1320
+        },
+        "configuration": {
+          "delayMs": "${metadata.sourceDelayMs}",
+          "overwrite": false,
+          "maxPendingMsgs": 64
+        }
+      },
+      {
+        "id": "source-retry-budget",
+        "type": "jsTransform",
+        "name": "source-retry-budget",
+        "configuration": {
+          "jsScript": "var attempts=Number(metadata.resolverAttempts||0);if(attempts>=2)throw new Error('resolver retry budget exhausted');var remaining=Math.min(60,Math.floor((Number(metadata.workDeadlineMs||0)-Date.now())/1000));if(!(remaining>=1))throw new Error('shared work deadline exhausted');var request=JSON.parse(metadata.resolverRequest);request.work_timeout_seconds=remaining;metadata.resolverAttempts=String(attempts+1);return {msg:request,metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "refresh-retry-budget",
+        "type": "jsTransform",
+        "name": "refresh-retry-budget",
+        "configuration": {
+          "jsScript": "var attempts=Number(metadata.resolverAttempts||0);if(attempts>=2)throw new Error('resolver retry budget exhausted');var remaining=Math.min(60,Math.floor((Number(metadata.workDeadlineMs||0)-Date.now())/1000));if(!(remaining>=1))throw new Error('shared work deadline exhausted');var request=JSON.parse(metadata.resolverRequest);request.work_timeout_seconds=remaining;metadata.resolverAttempts=String(attempts+1);return {msg:request,metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "source-invalidate",
+        "type": "jsTransform",
+        "name": "source-invalidate",
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nif(msg.kind==='source_stale'||msg.kind==='revision_changed'){invalidateLease();}return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};"
+        }
+      },
+      {
+        "id": "refresh-source-invalidate",
+        "type": "jsTransform",
+        "name": "refresh-source-invalidate",
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nif(msg.kind==='source_stale'||msg.kind==='revision_changed'){invalidateLease();}return {msg:msg,metadata:metadata,msgType:msgType,dataType:dataType};"
+        }
+      },
+      {
+        "id": "shared-cold-work",
+        "type": "flow",
+        "name": "shared-cold-work",
+        "configuration": {
+          "targetId": "youtube-indexed-audio-hls:work-entry",
+          "sharedKey": "${metadata.workKey}",
+          "sharedTimeoutMs": 60000,
+          "sharedCallerMetadata": [
+            "publicOrigin"
+          ],
+          "extend": true
+        }
+      },
+      {
+        "id": "public-error-sanitize",
+        "type": "jsTransform",
+        "name": "public-error-sanitize",
+        "configuration": {
+          "jsScript": "return {msg:{kind:String(msg.kind||msg.failureKind||'source_resolution_failed')},metadata:{'Content-Type':'application/json'},msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "work-entry",
+        "type": "jsTransform",
+        "name": "work-entry",
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nmetadata.phase='initial';metadata.resolverAttempts='0';metadata.retry='0';delete metadata.resourceId;delete metadata.generation;\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));ensureAtomicCache(cache);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey]);if(!Object.prototype.hasOwnProperty.call(first.values,latestKey))return {msg:{cached:false},metadata:metadata,msgType:msgType,dataType:'JSON'};\nvar lease=cacheRecord(first.values[latestKey]),revision=String(lease&&lease.revision||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;\nvar valid=lease&&Number(lease.leaseExpiresAtMs)>Date.now()&&Number(lease.readyAtMs)<=Date.now()&&lease.profile===String(metadata.profile||'avc-1080-m4a')&&/^[0-9a-f]{64}$/.test(revision)&&Array.isArray(lease.segments)&&lease.segments.length>0&&lease.segments.every(function(s){return isFinite(Number(s.duration))&&Number(s.duration)>0;})&&lease.source&&lease.source.sourceKey==='youtube:'+metadata.videoId&&Object.prototype.hasOwnProperty.call(snap.values,key)&&String(snap.values[key])===JSON.stringify(lease.source)&&((metadata.profile==='audio-m4a'&&!!lease.source.audio&&!lease.source.video)||((!metadata.profile||metadata.profile==='avc-1080-m4a')&&!!lease.source.video&&!!lease.source.audio));\nif(valid){metadata.source=JSON.stringify(lease.source);metadata.leaseExpiresAtMs=String(lease.leaseExpiresAtMs);metadata.sourceReadyAtMs=String(lease.readyAtMs);metadata.sourceResolvedAtMs=String(Number(lease.resolvedAtMs||0));return {msg:{cached:true,revision:revision,segments:lease.segments},metadata:metadata,msgType:msgType,dataType:'JSON'};}\nvar deletes=[latestKey];if(lease&&lease.source&&String(snap.values[key])===JSON.stringify(lease.source)){deletes.push(key,mappingKey);}\nif(cacheMutate(cache,snap,{},deletes,'1ms'))return {msg:{cached:false},metadata:metadata,msgType:msgType,dataType:'JSON'};}\nthrow new Error('lease_cache_conflict');"
+        }
+      },
+      {
+        "id": "work-source-switch",
+        "type": "jsSwitch",
+        "name": "work-source-switch",
+        "configuration": {
+          "jsScript": "return [msg.cached===true?'Cached':'Resolve'];"
+        }
+      },
+      {
+        "id": "work-success",
+        "type": "jsTransform",
+        "name": "work-success",
+        "configuration": {
+          "jsScript": "if(msg.state!=='ready'||!/^[0-9a-f]{64}$/.test(String(msg.resourceId||'')))throw new Error('manifest parent unavailable: '+String(msg.failureKind||msg.state||'invalid_descriptor'));delete metadata.source;delete metadata.resolverRequest;delete metadata.stagingDir;delete metadata.generation;return {msg:{state:'ready',resourceId:msg.resourceId},metadata:metadata,msgType:msgType,dataType:'JSON'};"
+        }
+      },
+      {
+        "id": "refresh-inspection-branch",
+        "type": "jsSwitch",
+        "name": "refresh-inspection-branch",
+        "configuration": {
+          "jsScript": "return [metadata.resourceId?'Produce':'Initial'];"
+        }
+      },
+      {
+        "id": "refreshed-parent-acquire-request",
+        "type": "jsTransform",
+        "name": "refreshed-parent-acquire-request",
+        "configuration": {
+          "jsScript": "function cacheSnapshot(cache,keys){\nvar values={},missing=[];\nfor(var i=0;i<keys.length;i++){var key=keys[i];if(Object.prototype.hasOwnProperty.call(values,key)||missing.indexOf(key)>=0)continue;\nif(cache.Has(key)){try{values[key]=cache.Get(key);}catch(e){if(cache.Has(key))throw e;missing.push(key);}}else missing.push(key);}\nreturn {values:values,missing:missing};}\nfunction cacheRecord(value){try{return JSON.parse(String(value));}catch(e){return null;}}\nfunction ensureAtomicCache(cache){if(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');if(!cache.CompareAndMutate({},[],{},[],'1ms'))throw new Error('atomic_cache_unavailable');}\nfunction cacheMutate(cache,snapshot,updates,deletes,ttl){\nif(typeof cache.CompareAndMutate!=='function')throw new Error('atomic_cache_required');\nreturn cache.CompareAndMutate(snapshot.values,snapshot.missing,updates,deletes,ttl);}\nfunction saveLease(revision,segments,expires){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),resolvedAt=Number(metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),current=cacheRecord(snap.values[latestKey]);\nif(current&&(Number(current.resolvedAtMs||0)>resolvedAt||(Number(current.resolvedAtMs||0)===resolvedAt&&JSON.stringify(current.source)!==metadata.source)))return;\nvar updates={};updates[key]=metadata.source;updates[latestKey]=JSON.stringify({source:JSON.parse(metadata.source),revision:revision,segments:segments,leaseExpiresAtMs:expires,readyAtMs:Number(metadata.sourceReadyAtMs||0),resolvedAtMs:resolvedAt,profile:String(metadata.profile||'avc-1080-m4a')});\nif(cacheMutate(cache,snap,updates,[],metadata.leaseCacheTtl))return;}\nthrow new Error('lease_cache_conflict');}\nfunction invalidateLease(){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2')),source=String(metadata.invalidationSource||metadata.source||''),observed=Number(metadata.invalidationResolvedAtMs||metadata.sourceResolvedAtMs||0);\nfor(var attempt=0;attempt<3;attempt++){var first=cacheSnapshot(cache,[latestKey,mappingKey]),latest=cacheRecord(first.values[latestKey]),revision=String(metadata.revision||(latest&&latest.revision)||''),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+revision;\nvar snap=cacheSnapshot(cache,[latestKey,key,mappingKey]);if(snap.values[latestKey]!==first.values[latestKey])continue;latest=cacheRecord(snap.values[latestKey]);\nvar current=Object.prototype.hasOwnProperty.call(snap.values,key),matches=source!==''&&current&&String(snap.values[key])===source,newer=latest&&String(latest.revision)===revision&&Number(latest.resolvedAtMs||0)>observed;\nvar pointerMatches=source!==''&&latest&&JSON.stringify(latest.source)===source&&Number(latest.resolvedAtMs||0)<=observed,deletes=[];\nif(matches&&!newer)deletes.push(key);if(pointerMatches)deletes.push(latestKey);\nif((matches||pointerMatches)&&!newer&&(!Object.prototype.hasOwnProperty.call(snap.values,latestKey)||pointerMatches)&&(!current||matches))deletes.push(mappingKey);\nif(deletes.length===0)return;if(cacheMutate(cache,snap,{},deletes,'1ms'))return;}\nthrow new Error('lease_cache_conflict');}\nfunction saveManifest(value,ttl){\nvar cache=$ctx.ChainCache(),latestKey=(metadata.effectiveLeaseCacheKey||((metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+'latest')),key=(metadata.leaseCachePrefix||('indexed-media:lease:'+metadata.videoId+':'))+metadata.revision,mappingKey=(metadata.manifestCacheKey||('indexed-media:manifest:youtube:'+metadata.videoId+':avc-1080-m4a:indexed-ts-v2'));\nfor(var attempt=0;attempt<3;attempt++){var snap=cacheSnapshot(cache,[latestKey,key,mappingKey]),latest=cacheRecord(snap.values[latestKey]);\nif(latest&&Number(latest.resolvedAtMs||0)>Number(metadata.sourceResolvedAtMs||0))return;\nvar updates={};updates[mappingKey]=JSON.stringify(value);if(cacheMutate(cache,snap,updates,[],ttl))return;}\nthrow new Error('lease_cache_conflict');}\nvar revision=String(msg.revision||''),segments=msg.segments||[];if(!/^[0-9a-f]{64}$/.test(revision)||segments.length<1)throw new Error('invalid source timeline');var expires=Number(metadata.leaseExpiresAtMs||0),ttl=Math.floor(expires-Date.now());if(!(ttl>0))throw new Error('source lease expired before inspection completed');metadata.leaseCacheTtl=String(ttl)+'ms';saveLease(revision,segments,expires);var max=0,lines=['#EXTM3U','#EXT-X-VERSION:3'];for(var i=0;i<segments.length;i++){var d=Number(segments[i].duration);if(!(d>0))throw new Error('invalid segment duration');if(d>max)max=d;}lines.push('#EXT-X-TARGETDURATION:'+Math.ceil(max),'#EXT-X-MEDIA-SEQUENCE:0','#EXT-X-PLAYLIST-TYPE:VOD','#EXT-X-INDEPENDENT-SEGMENTS');for(var j=0;j<segments.length;j++)lines.push('#EXTINF:'+Number(segments[j].duration).toFixed(6)+',',(metadata.routeBase||'/youtube/')+metadata.videoId+'/segments/'+revision+'/'+j+'.ts');lines.push('#EXT-X-ENDLIST','');metadata.revision=revision;metadata.manifest=lines.join('\\n');return {'msg':{'operation':'acquire','key':'youtube:'+metadata.videoId+':hls'+(metadata.profile==='audio-m4a'?':audio-m4a':'')+((metadata.accessScope&&metadata.accessScope!=='deployment-default')||(metadata.egressScope&&metadata.egressScope!=='deployment-default')?':'+metadata.workKey:''),'fingerprint':'indexed-ts-v2:'+revision,'ttlMs':21600000,'maxBytes':33554432,'productionTimeoutMs':300000},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      },
+      {
+        "id": "refreshed-parent-origin",
+        "type": "resourceOrigin",
+        "name": "refreshed-parent-origin",
+        "configuration": {
+          "root": "ref://resource-origin"
+        }
+      },
+      {
+        "id": "refreshed-parent-produce-request",
+        "type": "jsTransform",
+        "name": "refreshed-parent-produce-request",
+        "configuration": {
+          "jsScript": "metadata.resourceId=String(msg.resourceId);metadata.generation=String(msg.generation);metadata.stagingDir=String(msg.stagingDir);metadata.maxBytes=String(msg.maxBytes);metadata.publishBy=String(msg.publishBy);metadata.entrypoint='0.ts';metadata.kind='manifest';return {'msg':{'operation':'produce','source':JSON.parse(metadata.source),'expectedRevision':metadata.revision,'segment':0,'stagingDir':metadata.stagingDir,'maxBytes':Number(metadata.maxBytes),'publishBy':metadata.publishBy},'metadata':metadata,'msgType':msgType,'dataType':'JSON'};"
+        }
+      }
+    ],
+    "connections": [
+      {
+        "fromId": "manifest-request",
+        "toId": "manifest-cache-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "manifest-cache-switch",
+        "toId": "cached-parent-request",
+        "type": "Cached"
+      },
+      {
+        "fromId": "cached-parent-request",
+        "toId": "cached-parent-lookup",
+        "type": "Success"
+      },
+      {
+        "fromId": "cached-parent-lookup",
+        "toId": "cached-parent-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "cached-parent-switch",
+        "toId": "cached-manifest-response",
+        "type": "Ready"
+      },
+      {
+        "fromId": "cached-parent-switch",
+        "toId": "shared-cold-work",
+        "type": "Resolve"
+      },
+      {
+        "fromId": "cached-parent-lookup",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "cached-manifest-response",
+        "toId": "manifest-public-origin",
+        "type": "Success"
+      },
+      {
+        "fromId": "manifest-cache-switch",
+        "toId": "shared-cold-work",
+        "type": "Resolve"
+      },
+      {
+        "fromId": "source-resolve-request",
+        "toId": "source-resolver",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-resolver",
+        "toId": "normalize-source",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-resolver",
+        "toId": "source-retry-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "source-retry-switch",
+        "toId": "source-retry-delay",
+        "type": "Retry"
+      },
+      {
+        "fromId": "source-retry-delay",
+        "toId": "source-retry-budget",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-resolver-retry",
+        "toId": "normalize-source",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-retry-switch",
+        "toId": "resolution-failure-switch",
+        "type": "Fail"
+      },
+      {
+        "fromId": "source-resolver-retry",
+        "toId": "resolution-failure-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "normalize-source",
+        "toId": "source-availability-delay",
+        "type": "Success"
+      },
+      {
+        "fromId": "inspect",
+        "toId": "inspection-branch",
+        "type": "Success"
+      },
+      {
+        "fromId": "normalize-source",
+        "toId": "resolution-failure-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "inspect",
+        "toId": "source-invalidate",
+        "type": "Failure"
+      },
+      {
+        "fromId": "resolution-failure-switch",
+        "toId": "production-fail-request",
+        "type": "Production"
+      },
+      {
+        "fromId": "resolution-failure-switch",
+        "toId": "request-error",
+        "type": "Request"
+      },
+      {
+        "fromId": "inspection-branch",
+        "toId": "parent-acquire-request",
+        "type": "Initial"
+      },
+      {
+        "fromId": "parent-acquire-request",
+        "toId": "parent-origin",
+        "type": "Success"
+      },
+      {
+        "fromId": "parent-origin",
+        "toId": "work-success",
+        "type": "Success"
+      },
+      {
+        "fromId": "parent-origin",
+        "toId": "parent-produce-request",
+        "type": "Produce"
+      },
+      {
+        "fromId": "parent-produce-request",
+        "toId": "produce",
+        "type": "Success"
+      },
+      {
+        "fromId": "segment-request",
+        "toId": "segment-parent-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "segment-parent-switch",
+        "toId": "parent-lookup",
+        "type": "Resolve"
+      },
+      {
+        "fromId": "segment-parent-switch",
+        "toId": "parent-unavailable",
+        "type": "Unavailable"
+      },
+      {
+        "fromId": "parent-ready-switch",
+        "toId": "parent-unavailable",
+        "type": "Unavailable"
+      },
+      {
+        "fromId": "parent-lookup",
+        "toId": "parent-ready-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "parent-ready-switch",
+        "toId": "initial-resolve-request",
+        "type": "Initial"
+      },
+      {
+        "fromId": "initial-resolve-request",
+        "toId": "initial-resolve",
+        "type": "Success"
+      },
+      {
+        "fromId": "parent-ready-switch",
+        "toId": "child-acquire-request",
+        "type": "Child"
+      },
+      {
+        "fromId": "child-acquire-request",
+        "toId": "child-origin",
+        "type": "Success"
+      },
+      {
+        "fromId": "child-origin",
+        "toId": "segment-production-context",
+        "type": "Produce"
+      },
+      {
+        "fromId": "segment-production-context",
+        "toId": "segment-source-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "segment-source-switch",
+        "toId": "cached-produce-request",
+        "type": "Cached"
+      },
+      {
+        "fromId": "cached-produce-request",
+        "toId": "produce",
+        "type": "Success"
+      },
+      {
+        "fromId": "cached-produce-request",
+        "toId": "segment-resolve-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "segment-source-switch",
+        "toId": "segment-resolve-request",
+        "type": "Resolve"
+      },
+      {
+        "fromId": "segment-resolve-request",
+        "toId": "source-resolver",
+        "type": "Success"
+      },
+      {
+        "fromId": "inspection-branch",
+        "toId": "produce-request",
+        "type": "Produce"
+      },
+      {
+        "fromId": "produce-request",
+        "toId": "produce",
+        "type": "Success"
+      },
+      {
+        "fromId": "produce",
+        "toId": "commit-request",
+        "type": "Success"
+      },
+      {
+        "fromId": "commit-request",
+        "toId": "commit",
+        "type": "Success"
+      },
+      {
+        "fromId": "commit",
+        "toId": "commit-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "commit-switch",
+        "toId": "work-success",
+        "type": "Manifest"
+      },
+      {
+        "fromId": "manifest-response",
+        "toId": "manifest-public-origin",
+        "type": "Success"
+      },
+      {
+        "fromId": "produce",
+        "toId": "source-invalidate",
+        "type": "Failure"
+      },
+      {
+        "fromId": "stale-switch",
+        "toId": "refresh-request",
+        "type": "Refresh"
+      },
+      {
+        "fromId": "refresh-request",
+        "toId": "refresh-resolver",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-resolver",
+        "toId": "refresh-normalize",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-resolver",
+        "toId": "refresh-retry-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-retry-switch",
+        "toId": "refresh-retry-delay",
+        "type": "Retry"
+      },
+      {
+        "fromId": "refresh-retry-delay",
+        "toId": "refresh-retry-budget",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-resolver-retry",
+        "toId": "refresh-normalize",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-retry-switch",
+        "toId": "production-fail-request",
+        "type": "Fail"
+      },
+      {
+        "fromId": "refresh-resolver-retry",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-normalize",
+        "toId": "refresh-availability-delay",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-inspect",
+        "toId": "refresh-inspection-branch",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-produce-request",
+        "toId": "refresh-produce",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-produce",
+        "toId": "commit-request",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-normalize",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-inspect",
+        "toId": "refresh-source-invalidate",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-produce-request",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-produce",
+        "toId": "refresh-source-invalidate",
+        "type": "Failure"
+      },
+      {
+        "fromId": "stale-switch",
+        "toId": "resolution-failure-switch",
+        "type": "Fail"
+      },
+      {
+        "fromId": "produce-request",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "production-fail-request",
+        "toId": "production-fail",
+        "type": "Success"
+      },
+      {
+        "fromId": "production-fail",
+        "toId": "production-fail-response",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-availability-delay",
+        "toId": "inspect",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-availability-delay",
+        "toId": "resolution-failure-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-availability-delay",
+        "toId": "refresh-inspect",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-availability-delay",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      },
+      {
+        "fromId": "shared-cold-work",
+        "toId": "manifest-response",
+        "type": "Success"
+      },
+      {
+        "fromId": "shared-cold-work",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "public-error-sanitize",
+        "toId": "request-error",
+        "type": "Success"
+      },
+      {
+        "fromId": "manifest-request",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "manifest-response",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "cached-manifest-response",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "manifest-cache-switch",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "cached-parent-switch",
+        "toId": "public-error-sanitize",
+        "type": "Failure"
+      },
+      {
+        "fromId": "work-entry",
+        "toId": "work-source-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "work-entry",
+        "toId": "request-error",
+        "type": "Failure"
+      },
+      {
+        "fromId": "work-source-switch",
+        "toId": "parent-acquire-request",
+        "type": "Cached"
+      },
+      {
+        "fromId": "work-source-switch",
+        "toId": "source-resolve-request",
+        "type": "Resolve"
+      },
+      {
+        "fromId": "work-success",
+        "toId": "request-error",
+        "type": "Failure"
+      },
+      {
+        "fromId": "source-invalidate",
+        "toId": "stale-switch",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-source-invalidate",
+        "toId": "production-fail-request",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-inspection-branch",
+        "toId": "refreshed-parent-acquire-request",
+        "type": "Initial"
+      },
+      {
+        "fromId": "refresh-inspection-branch",
+        "toId": "refresh-produce-request",
+        "type": "Produce"
+      },
+      {
+        "fromId": "refreshed-parent-acquire-request",
+        "toId": "refreshed-parent-origin",
+        "type": "Success"
+      },
+      {
+        "fromId": "refreshed-parent-origin",
+        "toId": "work-success",
+        "type": "Success"
+      },
+      {
+        "fromId": "refreshed-parent-origin",
+        "toId": "refreshed-parent-produce-request",
+        "type": "Produce"
+      },
+      {
+        "fromId": "refreshed-parent-produce-request",
+        "toId": "refresh-produce",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-retry-budget",
+        "toId": "source-resolver-retry",
+        "type": "Success"
+      },
+      {
+        "fromId": "source-retry-budget",
+        "toId": "resolution-failure-switch",
+        "type": "Failure"
+      },
+      {
+        "fromId": "refresh-retry-budget",
+        "toId": "refresh-resolver-retry",
+        "type": "Success"
+      },
+      {
+        "fromId": "refresh-retry-budget",
+        "toId": "production-fail-request",
+        "type": "Failure"
+      }
+    ]
+  }
+}

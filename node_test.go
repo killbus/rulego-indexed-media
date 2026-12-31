@@ -95,6 +95,7 @@ func TestExampleScriptsCompile(t *testing.T) {
 	var normalize, parentAcquireRequest, segmentSourceSwitch, cachedProduceRequest, parentReadySwitch, initialResolveRequest json.RawMessage
 	ids := make(map[string]bool)
 	for _, node := range example.Metadata.Nodes {
+		node = exampleAtomicUnitNode(t, node)
 		var identity struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -263,6 +264,7 @@ func TestExampleScriptsCompile(t *testing.T) {
 	sourceJSON, _ := json.Marshal(request.Source)
 	for _, legacy := range []bool{false, true} {
 		input = types.NewMsgWithJsonData(string(sourceJSON))
+		input.Metadata.PutValue("workDeadlineMs", strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10))
 		input.Metadata.PutValue("videoId", "Z4tHPyZBC8g")
 		input.Metadata.PutValue("revision", revision)
 		if legacy {
@@ -576,6 +578,9 @@ func TestExampleManifestCache(t *testing.T) {
 		stale := types.NewMsgWithJsonData(`{"kind":"source_stale"}`)
 		stale.Metadata.PutValue("videoId", videoID)
 		stale.Metadata.PutValue("revision", revision)
+		stale.Metadata.PutValue("source", leaseValue)
+		// Direct fixture traversal represents an already admitted owner work.
+		stale.Metadata.PutValue("workDeadlineMs", strconv.FormatInt(time.Now().Add(time.Minute).UnixMilli(), 10))
 		var mappingPresent, leasePresent bool
 		engine.OnMsgAndWait(stale, types.WithStartNode("stale-switch"), types.WithOnEnd(func(ctx types.RuleContext, msg types.RuleMsg, err error, _ string) {
 			output, callbackErr = msg, err
@@ -720,6 +725,16 @@ func TestExampleManifestCache(t *testing.T) {
 		if callbackErr != nil {
 			t.Fatal(callbackErr)
 		}
+		// A cached member requires a coherent pointer for expiry/readiness and
+		// the exact revision alias, as produced by successful inspection.
+		pointer, _ := json.Marshal(map[string]any{"source": json.RawMessage(leaseValue), "revision": revision, "resolvedAtMs": time.Now().UnixMilli(), "leaseExpiresAtMs": time.Now().Add(time.Hour).UnixMilli(), "readyAtMs": 0})
+		seedBody, _ = json.Marshal(map[string]any{"key": "indexed-media:lease:" + videoID + ":latest", "value": string(pointer)})
+		engine.OnMsgAndWait(types.NewMsgWithJsonData(string(seedBody)), types.WithStartNode("seed-lease"), types.WithSkipTellNext(), types.WithOnEnd(func(_ types.RuleContext, _ types.RuleMsg, err error, _ string) {
+			callbackErr = err
+		}))
+		if callbackErr != nil {
+			t.Fatal(callbackErr)
+		}
 
 		input := types.NewMsgWithJsonData(`{}`)
 		input.Metadata.PutValue("videoId", videoID)
@@ -772,7 +787,7 @@ func exampleScriptNodes(t *testing.T, ids ...string) map[string]json.RawMessage 
 			t.Fatal(err)
 		}
 		if wanted[identity.ID] {
-			found[identity.ID] = node
+			found[identity.ID] = exampleAtomicUnitNode(t, node)
 		}
 	}
 	for _, id := range ids {
